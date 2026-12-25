@@ -165,6 +165,13 @@ if (BUILD_EXAMPLES)
         super_modbus_warnings(example_tcp_server)
     endif()
 
+    # An event loop around the core again, with the library's transports for the sockets and the serial port
+    if (SUPER_MODBUS_HAS_TRANSPORTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(example_gateway examples/example_gateway.cpp)
+        target_link_libraries(example_gateway PRIVATE ${PROJECT_NAME}-transports)
+        super_modbus_warnings(example_gateway)
+    endif()
+
     # The blocking classes over the library's own TCP and serial transports
     if (SUPER_MODBUS_HAS_TRANSPORTS)
         foreach (example example_master example_slave testable_slave testable_tcp_slave example_virtual_port_test

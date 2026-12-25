@@ -15,6 +15,14 @@ change the API; the "Changed" and "Removed" sections say how.
   Windows is compiled in CI but, for want of a port there, not run.
 - `cmake/toolchains/mingw-w64-x86_64.cmake`, and a CI job that cross-compiles the library, the transports and the
   examples for Windows with MinGW-w64
+- **Read Device Identification** (function code 43, MEI type 14), in the core and in the blocking classes:
+  `core::Request::ReadDeviceIdentification()` and `Reply::DeviceId()`, `DataModel::ReadDeviceIdObject()`,
+  `master.ReadDeviceIdentification()` (which follows "more follows" until it has everything),
+  `master.ReadDeviceIdentificationObject()` and `slave.SetDeviceIdentification()`. The server does categories,
+  responses that continue in the next one and requests for single objects itself; a model only hands out its
+  objects. RTU receivers find the end of these frames from their content, like for every other known function code.
+- `examples/example_gateway.cpp`: a Modbus TCP to RTU gateway in one thread, on the event-driven client
+- `SerialTransport::Handle()`, and `Buffered()` on all three transports, for use in an event loop
 - **Event-driven client** in the core (`core::Client`, `core::Request`, `core::Reply`): start a request, hand over
   the bytes that arrive and the time, and hear how it ended through a callback or by polling. It never sleeps or
   waits, reports a response with the byte that completes it, and tells you when the next timeout is due. Over TCP
@@ -60,7 +68,11 @@ change the API; the "Changed" and "Removed" sections say how.
   its transaction id and dropped, also when it arrives in the middle of a later exchange.
 - `MemoryTransport::GetWrittenData()` returns a `core::ByteView`. `HasData()` and `AvailableBytes()` remain on
   `MemoryTransport` itself for tests.
+- **Breaking:** a request with function code 43 and MEI type 14 no longer reaches `DataModel::HandleCustom()`: the
+  server answers it from `ReadDeviceIdObject()`. Other MEI types still do.
 - The example slaves no longer sleep between requests.
+- CI: the spell check and the latency limit could not fail, because both steps piped their output into `tee`
+  and reported its result. Both now fail when they should.
 - The blocking examples use the transports of `super-modbus-transports` and build on macOS and Windows too.
 
 ### Removed

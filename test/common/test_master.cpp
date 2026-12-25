@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -34,6 +35,18 @@ Result<void> Check(const Result<T> &actual, const T &expected) {
     EXPECT_EQ(*actual, expected);
   }
   return actual;
+}
+
+/** @brief A Read Device Identification response: the header, then each object with its number and length. */
+Bytes DeviceIdResponse(uint8_t code, uint8_t conformity, uint8_t more_follows, uint8_t next,
+                       const std::vector<std::pair<uint8_t, std::string>> &objects) {
+  Bytes pdu{0x2B, 0x0E, code, conformity, more_follows, next, static_cast<uint8_t>(objects.size())};
+  for (const auto &object : objects) {
+    pdu.push_back(object.first);
+    pdu.push_back(static_cast<uint8_t>(object.second.size()));
+    pdu.insert(pdu.end(), object.second.begin(), object.second.end());
+  }
+  return pdu;
 }
 
 // Requests and responses are the examples of the Modbus Application Protocol Specification V1.1b3
@@ -180,6 +193,34 @@ const std::vector<Operation> &Operations() {
         {0x18, 0x00, 0x06, 0x00, 0x03, 0x01, 0xB8, 0x12, 0x84},    // count does not match the byte count
         {0x18, 0x00, 0x04, 0x00, 0x02, 0x01, 0xB8},                // count does not match the data
         {0x18, 0x00, 0x42, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00}}},  // more than a FIFO can hold
+      {"ReadDeviceIdentification",
+       [](MasterBase &m) {
+         DeviceIdentification expected;
+         expected.conformity_level = 1;
+         expected.objects = {{0, "Company identification"}, {1, "Product code XX"}, {2, "V2.11"}};
+         return Check(m.ReadDeviceIdentification(kUnit), expected);
+       },
+       {0x2B, 0x0E, 0x01, 0x00},
+       DeviceIdResponse(1, 0x01, 0x00, 0, {{0, "Company identification"}, {1, "Product code XX"}, {2, "V2.11"}}),
+       {{0x2B},
+        {0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00},
+        {0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x03, 'a', 'b'},  // an object cut short
+        {0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 'a', 'b'},  // a byte too many
+        DeviceIdResponse(2, 0x01, 0x00, 0, {{0, "a"}}),                    // answers another question
+        DeviceIdResponse(1, 0x01, 0x01, 0, {{0, "a"}}),                    // "more follows" is 0x00 or 0xFF
+        DeviceIdResponse(1, 0x01, 0xFF, 0, {{0, "a"}})}},                  // more follows, from where it started
+      {"ReadDeviceIdentificationObject",
+       [](MasterBase &m) {
+         return Check(m.ReadDeviceIdentificationObject(kUnit, core::device_id::kProductCode),
+                      std::string("Product code XX"));
+       },
+       {0x2B, 0x0E, 0x04, 0x01},
+       DeviceIdResponse(4, 0x81, 0x00, 0, {{1, "Product code XX"}}),
+       {{0x2B},
+        {0x2B, 0x0E, 0x04, 0x81, 0x00, 0x00, 0x01, 0x01},
+        DeviceIdResponse(4, 0x81, 0x00, 0, {}),              // no object at all
+        DeviceIdResponse(4, 0x81, 0x00, 0, {{2, "V2.11"}}),  // not the one asked for
+        DeviceIdResponse(1, 0x81, 0x00, 0, {{1, "Product code XX"}})}},
   };
   return operations;
 }
@@ -627,6 +668,60 @@ TYPED_TEST(Master, FileRecordRequestsUpToTheLargestPdu) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Execute(): requests the caller builds
 // ---------------------------------------------------------------------------------------------------------------------
+
+TYPED_TEST(Master, ReadsADeviceIdentificationThatTakesSeveralResponses) {
+  auto &m = this->master;
+  this->Reply(DeviceIdResponse(3, 0x83, 0xFF, 2, {{0, "Acme"}, {1, "X1"}}));
+  this->Reply(DeviceIdResponse(3, 0x83, 0xFF, 0x80, {{2, "1.0"}, {4, "Pump"}}));
+  this->Reply(DeviceIdResponse(3, 0x83, 0x00, 0, {{0x80, "own"}, {0xFF, ""}}));
+  const auto id = m.ReadDeviceIdentification(kUnit, core::DeviceIdCode::kExtended);
+  ASSERT_TRUE(id.has_value());
+  EXPECT_EQ(id->conformity_level, 3);
+  EXPECT_TRUE(id->individual_access);
+  EXPECT_EQ(id->objects, (std::map<uint8_t, std::string>{
+                             {0, "Acme"}, {1, "X1"}, {2, "1.0"}, {4, "Pump"}, {0x80, "own"}, {0xFF, ""}}));
+  EXPECT_EQ(id->Get(core::device_id::kVendorName), "Acme");
+  EXPECT_EQ(id->Get(core::device_id::kProductName), "Pump");
+  EXPECT_EQ(id->Get(core::device_id::kModelName), "");
+  // Each request goes on where the response before it said
+  ASSERT_EQ(this->transport.written.size(), 3U);
+  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x2B, 0x0E, 0x03, 0x00}));
+  EXPECT_EQ(this->Sent(1).pdu, (Bytes{0x2B, 0x0E, 0x03, 0x02}));
+  EXPECT_EQ(this->Sent(2).pdu, (Bytes{0x2B, 0x0E, 0x03, 0x80}));
+}
+
+TYPED_TEST(Master, ADeviceIdentificationThatFailsHalfwayFails) {
+  auto &m = this->master;
+  this->Reply(DeviceIdResponse(1, 0x81, 0xFF, 1, {{0, "Acme"}}));
+  this->Reply({0xAB, 0x04});
+  auto id = m.ReadDeviceIdentification(kUnit);
+  EXPECT_FALSE(id.has_value());
+  EXPECT_EQ(id.status(), Status::kException);
+  EXPECT_EQ(id.exception(), ExceptionCode::kServerDeviceFailure);
+}
+
+TYPED_TEST(Master, ADeviceIdentificationThatGoesInCirclesEnds) {
+  // A device that keeps saying "more follows" without getting anywhere must not keep the caller for ever
+  auto &m = this->master;
+  this->Reply(DeviceIdResponse(1, 0x81, 0xFF, 1, {{0, "Acme"}}));
+  this->Reply(DeviceIdResponse(1, 0x81, 0xFF, 1, {{1, "X1"}}));
+  EXPECT_EQ(m.ReadDeviceIdentification(kUnit).status(), Status::kMalformedResponse);
+  EXPECT_EQ(this->transport.written.size(), 2U);
+}
+
+TYPED_TEST(Master, DeviceIdentificationArguments) {
+  auto &m = this->master;
+  // One object is asked for with ReadDeviceIdentificationObject()
+  EXPECT_EQ(m.ReadDeviceIdentification(kUnit, core::DeviceIdCode::kIndividual).status(), Status::kInvalidArgument);
+  EXPECT_EQ(m.ReadDeviceIdentification(kUnit, static_cast<core::DeviceIdCode>(9)).status(), Status::kInvalidArgument);
+  EXPECT_TRUE(this->transport.written.empty());
+
+  this->Reply({0xAB, 0x02});
+  const auto object = m.ReadDeviceIdentificationObject(kUnit, 0x90);
+  EXPECT_EQ(object.status(), Status::kException);
+  EXPECT_EQ(object.exception(), ExceptionCode::kIllegalDataAddress);
+  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x2B, 0x0E, 0x04, 0x90}));
+}
 
 TYPED_TEST(Master, ExecuteReturnsResponsesAndExceptions) {
   auto &m = this->master;

@@ -24,6 +24,7 @@ class Model final : public supermb::core::DataModel {
   Model() {
     memset(registers_, 0, sizeof(registers_));
     memset(bits_, 0, sizeof(bits_));
+    memset(text_, 'i', sizeof(text_));
   }
 
   ExceptionCode ReadCoils(uint16_t address, supermb::core::MutableBitView out) override {
@@ -92,6 +93,35 @@ class Model final : public supermb::core::DataModel {
     memcpy(out.data(), data.data(), data.size() < out.size() ? data.size() : out.size());
     return sub_function == 0x7777 ? ExceptionCode::kServerDeviceBusy : ExceptionCode::kNone;
   }
+  ExceptionCode ReadDeviceIdObject(uint8_t object_id, supermb::core::ByteView &value) override {
+    // Objects of every length, one that is longer than any response, some that are missing and one that fails
+    size_t size = (static_cast<size_t>(object_id) * 37) % 245;
+    switch (object_id) {
+      case 0:
+        size = 5;
+        break;
+      case 1:
+        size = 0;
+        break;
+      case 2:
+        size = supermb::core::kMaxDeviceIdObjectSize;
+        break;
+      case 3:
+        size = supermb::core::kMaxDeviceIdObjectSize + 1;
+        break;
+      case 4:
+        return ExceptionCode::kIllegalDataAddress;
+      case 0x99:
+        return ExceptionCode::kServerDeviceBusy;
+      default:
+        if (object_id % 3 != 0) {
+          return ExceptionCode::kIllegalDataAddress;
+        }
+        break;
+    }
+    value = supermb::core::ByteView(text_, size);
+    return ExceptionCode::kNone;
+  }
   ExceptionCode HandleCustom(uint8_t function_code, supermb::core::ByteView request, supermb::core::ByteSpan out,
                              size_t &size) override {
     if (function_code < 0x41 || function_code > 0x48) {
@@ -131,6 +161,7 @@ class Model final : public supermb::core::DataModel {
 
   uint16_t registers_[kSize];
   bool bits_[kSize];
+  uint8_t text_[supermb::core::kMaxDeviceIdObjectSize + 1];
   size_t report_size_ = 2;
 };
 

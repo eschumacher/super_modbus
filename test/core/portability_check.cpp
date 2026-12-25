@@ -38,6 +38,8 @@ inline Status UseEventClient() {
       Request::ReportServerId(1),
       Request::ReadFileRecords(1, records),
       Request::WriteFileRecord(1, 4, 1, values),
+      Request::ReadDeviceIdentification(1),
+      Request::ReadDeviceIdentification(1, DeviceIdCode::kIndividual, device_id::kProductCode),
       Request::Pdu(1, ByteView(tx, 1)),
   };
   Reply reply;
@@ -53,6 +55,11 @@ inline Status UseEventClient() {
     (void)reply.Data();
     (void)reply.ExceptionStatus();
     (void)reply.EventCounter(status_word, event_count);
+    DeviceId id = reply.DeviceId();
+    uint8_t object_id = 0;
+    ByteView value;
+    (void)id.Next(object_id, value);
+    (void)DeviceIdText("text");
   }
   return reply.status;
 }

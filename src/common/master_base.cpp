@@ -1,5 +1,6 @@
 #include <array>
 #include <cstdint>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -210,6 +211,50 @@ Result<std::vector<uint8_t>> MasterBase::GetComEventLog(uint8_t unit_id) {
 
 Result<std::vector<uint8_t>> MasterBase::ReportSlaveID(uint8_t unit_id) {
   return Data(Run(Request::ReportServerId(unit_id)));
+}
+
+Result<DeviceIdentification> MasterBase::ReadDeviceIdentification(uint8_t unit_id, core::DeviceIdCode code) {
+  if (code == core::DeviceIdCode::kIndividual) {
+    return Status::kInvalidArgument;  // that is ReadDeviceIdentificationObject()
+  }
+  DeviceIdentification result;
+  uint8_t start = 0;
+  for (;;) {
+    const Reply reply = Run(Request::ReadDeviceIdentification(unit_id, code, start));
+    if (reply.status != Status::kOk) {
+      return {reply.status, reply.exception};
+    }
+    core::DeviceId id = reply.DeviceId();
+    result.conformity_level = id.conformity & 0x7FU;
+    result.individual_access = (id.conformity & 0x80U) != 0;
+    uint8_t object_id = 0;
+    core::ByteView value;
+    while (id.Next(object_id, value)) {
+      result.objects[object_id].assign(value.begin(), value.end());
+    }
+    if (!id.more_follows) {
+      return result;
+    }
+    // Each response has to go on after the one before, or a confused device could keep this going for ever
+    if (id.next_object_id <= start) {
+      return Status::kMalformedResponse;
+    }
+    start = id.next_object_id;
+  }
+}
+
+Result<std::string> MasterBase::ReadDeviceIdentificationObject(uint8_t unit_id, uint8_t object_id) {
+  const Reply reply = Run(Request::ReadDeviceIdentification(unit_id, core::DeviceIdCode::kIndividual, object_id));
+  if (reply.status != Status::kOk) {
+    return {reply.status, reply.exception};
+  }
+  core::DeviceId id = reply.DeviceId();
+  uint8_t received = 0;
+  core::ByteView value;
+  if (!id.Next(received, value) || received != object_id) {
+    return Status::kMalformedResponse;
+  }
+  return std::string(value.begin(), value.end());
 }
 
 Result<FileRecordMap> MasterBase::ReadFileRecord(

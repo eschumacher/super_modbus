@@ -23,8 +23,12 @@ enum class FunctionCode : uint8_t {
   kWriteFileRecord = 21,
   kMaskWriteReg = 22,
   kReadWriteMultRegs = 23,
-  kReadFIFOQueue = 24
+  kReadFIFOQueue = 24,
+  kEncapsulatedInterface = 43 /**< Carries other protocols; the library knows Read Device Identification (MEI 14) */
 };
+
+/** @brief MEI type of Read Device Identification: the byte after function code 43. */
+static constexpr uint8_t kMeiReadDeviceId = 0x0E;
 
 /**
  * @brief Exception function code mask - sets MSB to indicate exception response

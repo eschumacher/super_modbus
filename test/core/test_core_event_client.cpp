@@ -1,6 +1,8 @@
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <map>
+#include <string>
 #include <vector>
 #include "array_model.hpp"
 #include "super_modbus/core/core.hpp"
@@ -202,6 +204,144 @@ TYPED_TEST(EventClient, DeviceInformation) {
   const Reply log = this->Exchange(Request::GetCommEventLog(1));
   ASSERT_EQ(log.status, Status::kOk);
   EXPECT_GE(log.Data().size(), 6U);
+}
+
+TYPED_TEST(EventClient, ReadsTheDeviceIdentification) {
+  this->model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}, {4, "Pump"}, {0x80, "own"}};
+
+  Reply reply = this->Exchange(Request::ReadDeviceIdentification(1));
+  ASSERT_EQ(reply.status, Status::kOk);
+  DeviceId id = reply.DeviceId();
+  EXPECT_EQ(id.code, DeviceIdCode::kBasic);
+  EXPECT_EQ(id.conformity, 0x83);
+  EXPECT_FALSE(id.more_follows);
+  EXPECT_EQ(id.object_count, 3);
+  std::map<uint8_t, std::string> objects;
+  uint8_t object_id = 0;
+  ByteView value;
+  while (id.Next(object_id, value)) {
+    objects[object_id] = std::string(value.begin(), value.end());
+  }
+  EXPECT_EQ(objects, (std::map<uint8_t, std::string>{{0, "Acme"}, {1, "X1"}, {2, "1.0"}}));
+  EXPECT_FALSE(id.Next(object_id, value));
+  // Other accessors have nothing to say about it
+  EXPECT_EQ(reply.Registers().size(), 0U);
+  EXPECT_EQ(reply.Bits().size(), 0U);
+
+  reply = this->Exchange(Request::ReadDeviceIdentification(1, DeviceIdCode::kExtended, 4));
+  ASSERT_EQ(reply.status, Status::kOk);
+  id = reply.DeviceId();
+  EXPECT_EQ(id.code, DeviceIdCode::kExtended);
+  EXPECT_EQ(id.object_count, 2);
+  ASSERT_TRUE(id.Next(object_id, value));
+  EXPECT_EQ(object_id, 4);
+  ASSERT_TRUE(id.Next(object_id, value));
+  EXPECT_EQ(object_id, 0x80);
+  EXPECT_EQ(std::string(value.begin(), value.end()), "own");
+
+  reply = this->Exchange(Request::ReadDeviceIdentification(1, DeviceIdCode::kIndividual, device_id::kProductCode));
+  ASSERT_EQ(reply.status, Status::kOk);
+  id = reply.DeviceId();
+  ASSERT_TRUE(id.Next(object_id, value));
+  EXPECT_EQ(object_id, 1);
+  EXPECT_EQ(std::string(value.begin(), value.end()), "X1");
+  EXPECT_FALSE(id.Next(object_id, value));
+
+  reply = this->Exchange(Request::ReadDeviceIdentification(1, DeviceIdCode::kIndividual, 3));
+  EXPECT_EQ(reply.status, Status::kException);
+  EXPECT_EQ(reply.exception, ExceptionCode::kIllegalDataAddress);
+  EXPECT_EQ(reply.DeviceId().object_count, 0);
+  EXPECT_FALSE(reply.DeviceId().Next(object_id, value));
+
+  // Not a code: refused before anything is sent
+  EXPECT_EQ(this->Start(Request::ReadDeviceIdentification(1, static_cast<DeviceIdCode>(0))).status,
+            Status::kInvalidArgument);
+  EXPECT_EQ(this->Start(Request::ReadDeviceIdentification(1, static_cast<DeviceIdCode>(5))).status,
+            Status::kInvalidArgument);
+}
+
+TYPED_TEST(EventClient, FollowsADeviceIdentificationOverSeveralResponses) {
+  this->model.identity = {{0, std::string(200, 'v')}, {1, std::string(200, 'p')}, {2, std::string(244, 'r')}};
+  std::map<uint8_t, std::string> objects;
+  uint8_t start = 0;
+  int requests = 0;
+  for (bool more = true; more; ++requests) {
+    ASSERT_LT(requests, 5);
+    const Reply reply = this->Exchange(Request::ReadDeviceIdentification(1, DeviceIdCode::kBasic, start));
+    ASSERT_EQ(reply.status, Status::kOk);
+    DeviceId id = reply.DeviceId();
+    uint8_t object_id = 0;
+    ByteView value;
+    while (id.Next(object_id, value)) {
+      objects[object_id] = std::string(value.begin(), value.end());
+    }
+    more = id.more_follows;
+    start = id.next_object_id;
+  }
+  EXPECT_EQ(requests, 3);
+  EXPECT_EQ(objects, this->model.identity);
+}
+
+TYPED_TEST(EventClient, ChecksADeviceIdentification) {
+  const Request basic = Request::ReadDeviceIdentification(1);
+  const Bytes good{0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x02, 0x00, 0x02, 'A', 'b', 0x01, 0x00};
+  EXPECT_EQ(this->Answer(good, basic).status, Status::kOk);
+  EXPECT_EQ(this->Answer(good, basic).DeviceId().object_count, 2);
+  // The response has to repeat the code that was asked for
+  EXPECT_EQ(this->Answer(good, Request::ReadDeviceIdentification(1, DeviceIdCode::kRegular)).status,
+            Status::kMalformedResponse);
+  // "More follows" is 0x00 or 0xFF
+  Bytes bad = good;
+  bad[4] = 0x01;
+  EXPECT_EQ(this->Answer(bad, basic).status, Status::kMalformedResponse);
+  // A code there is none of
+  bad = good;
+  bad[2] = 0x05;
+  EXPECT_EQ(this->Answer(bad, basic).status, Status::kMalformedResponse);
+  // A request made from bytes says nothing about the code; the list is still checked
+  const Bytes pdu{0x2B, 0x0E, 0x01, 0x00};
+  EXPECT_EQ(this->Answer(good, Request::Pdu(1, pdu, ReplyKind::kDeviceId)).status, Status::kOk);
+  // An exception is an answer
+  const Reply refused = this->Answer({0xAB, 0x01}, basic);
+  EXPECT_EQ(refused.status, Status::kException);
+  EXPECT_EQ(refused.exception, ExceptionCode::kIllegalFunction);
+}
+
+TEST_F(TcpEventClient, ADeviceIdentificationWhoseObjectsDoNotAddUpIsMalformed) {
+  // Over TCP the frame says where a response ends, so one whose list disagrees with that can arrive
+  const Request basic = Request::ReadDeviceIdentification(1);
+  const std::vector<Bytes> malformed{
+      {0x2B},
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00},                              // no number of objects
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x01},                        // an object is missing
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x01, 0x00},                  // half an object header
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x01, 0x00, 0x03, 'a', 'b'},  // an object cut short
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x01, 0x00, 0x01, 'a', 'b'},  // a byte too many
+      {0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x00, 0x00, 0x01, 'a'},       // objects that are not counted
+      {0x2B, 0x0D, 0x01, 0x81, 0x00, 0x00, 0x01, 0x00, 0x01, 'a'},       // another encapsulated protocol
+  };
+  for (const Bytes &pdu : malformed) {
+    const Reply reply = Answer(pdu, basic);
+    EXPECT_EQ(reply.status, Status::kMalformedResponse) << ::testing::PrintToString(pdu);
+    EXPECT_EQ(reply.DeviceId().object_count, 0);
+  }
+}
+
+TEST_F(RtuEventClient, ADeviceIdentificationEndsWithItsLastObject) {
+  // RTU frames have no length field: the client has to follow the objects to know where the response ends, and
+  // reports it with the byte that completes it, without waiting for the line to fall silent
+  model.identity = {{0, "Acme"}, {1, ""}, {2, "1.0"}, {5, std::string(150, 'm')}};
+  const Started started = Start(Request::ReadDeviceIdentification(1, DeviceIdCode::kRegular));
+  const Bytes frame = Serve(started.size);
+  ASSERT_GT(frame.size(), 150U);
+  Reply reply;
+  for (size_t i = 0; i + 1 < frame.size(); ++i) {
+    ASSERT_FALSE(Poll({frame[i]}, 1, reply)) << i;
+    ASSERT_LE(client.BytesWanted(), frame.size() - i - 1) << i;  // never reaches past the frame
+  }
+  ASSERT_TRUE(Poll({frame.back()}, 1, reply));
+  ASSERT_EQ(reply.status, Status::kOk);
+  EXPECT_EQ(reply.DeviceId().object_count, 4);
 }
 
 TYPED_TEST(EventClient, CustomFunctionCode) {

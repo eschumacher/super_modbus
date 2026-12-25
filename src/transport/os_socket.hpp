@@ -100,7 +100,7 @@ inline bool IsRefused(int error) {
 
 #endif
 
-inline OsSocket ToOs(SocketHandle handle) {
+inline OsSocket Native(SocketHandle handle) {
   return static_cast<OsSocket>(handle);
 }
 inline SocketHandle FromOs(OsSocket socket) {

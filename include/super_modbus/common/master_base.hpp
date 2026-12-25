@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -28,6 +30,28 @@ struct PairU16Hasher {
 
 /** @brief Map of (file_number, record_number) to record data. */
 using FileRecordMap = std::unordered_map<std::pair<uint16_t, uint16_t>, std::vector<uint16_t>, PairU16Hasher>;
+
+/** @brief What a device says about itself (function code 43/14). */
+struct DeviceIdentification {
+  /** @brief 1: the device has only the basic objects (0 to 2); 2: also regular ones (3 to 6); 3: also its own. */
+  uint8_t conformity_level{0};
+  /** @brief Whether the device also answers requests for a single object. */
+  bool individual_access{false};
+  /** @brief The objects by number: 0 vendor name, 1 product code, 2 revision, ... (core::device_id names them). */
+  std::map<uint8_t, std::string> objects;
+
+  friend bool operator==(const DeviceIdentification &a, const DeviceIdentification &b) {
+    return a.conformity_level == b.conformity_level && a.individual_access == b.individual_access &&
+           a.objects == b.objects;
+  }
+  friend bool operator!=(const DeviceIdentification &a, const DeviceIdentification &b) { return !(a == b); }
+
+  /** @brief An object's value, or nothing if the device did not send that object. */
+  [[nodiscard]] std::string Get(uint8_t object_id) const {
+    const auto found = objects.find(object_id);
+    return found == objects.end() ? std::string() : found->second;
+  }
+};
 
 /**
  * @brief The Modbus operations offered by RtuMaster, AsciiMaster and TcpMaster, identical on every transport.
@@ -102,6 +126,18 @@ class MasterBase {
   Result<std::vector<uint8_t>> GetComEventLog(uint8_t unit_id);
   /** @brief Read the device's identification (function code 17): its id, its run indicator, and more if it has. */
   Result<std::vector<uint8_t>> ReportSlaveID(uint8_t unit_id);
+  /**
+   * @brief Read what the device says about itself (function code 43, MEI type 14).
+   *
+   * Asks again for as long as the device says that more follows, so the result holds every object of the category.
+   *
+   * @param code kBasic for vendor name, product code and revision; kRegular for those and the optional objects
+   *        (URL, product name, model name, application name); kExtended for those and the vendor's own
+   */
+  Result<DeviceIdentification> ReadDeviceIdentification(uint8_t unit_id,
+                                                        core::DeviceIdCode code = core::DeviceIdCode::kBasic);
+  /** @brief Read one object of the device identification, such as core::device_id::kProductCode. */
+  Result<std::string> ReadDeviceIdentificationObject(uint8_t unit_id, uint8_t object_id);
   /** @brief Read a FIFO queue of registers (function code 24). */
   Result<std::vector<uint16_t>> ReadFIFOQueue(uint8_t unit_id, uint16_t fifo_address);
   /**

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "data_model.hpp"
+#include "device_id.hpp"
 #include "framing.hpp"
 #include "pdu.hpp"
 
@@ -101,9 +102,122 @@ class Server {
         return ReadWriteRegisters(model, in, out, size);
       case FunctionCode::kReadFIFOQueue:
         return ReadFifo(model, in, out, size);
+      case FunctionCode::kEncapsulatedInterface:
+        if (!in.empty() && in[0] == kMeiReadDeviceId) {
+          return ReadDeviceId(model, in, out, size);
+        }
+        return FinishRaw(model.HandleCustom(function_code, in, out, size), out, size);
       default:
         return FinishRaw(model.HandleCustom(function_code, in, out, size), out, size);
     }
+  }
+
+  // --- Read Device Identification (43/14) ---
+
+  /** @brief The object after `object_id` in the order of a stream: 0 to 6, then 0x80 to 0xFF. Not for 0xFF. */
+  static uint8_t NextDeviceIdObject(uint8_t object_id) {
+    return object_id == device_id::kUserApplicationName ? device_id::kFirstPrivate
+                                                        : static_cast<uint8_t>(object_id + 1);
+  }
+
+  /**
+   * @brief Ask the model for an object.
+   * @return true if it has it. If not, `error` says whether that is all (kNone) or the request has failed.
+   */
+  static bool DeviceIdObject(DataModel &model, uint8_t object_id, ByteView &value, ExceptionCode &error) {
+    value = ByteView();
+    const ExceptionCode result =
+        IsDeviceIdObject(object_id) ? model.ReadDeviceIdObject(object_id, value) : ExceptionCode::kIllegalDataAddress;
+    error = ExceptionCode::kNone;
+    if (result == ExceptionCode::kNone) {
+      if (value.size() <= kMaxDeviceIdObjectSize) {
+        return true;
+      }
+      error = ExceptionCode::kServerDeviceFailure;  // would never fit in a response
+    } else if (result != ExceptionCode::kIllegalDataAddress) {
+      error = result;
+    }
+    return false;
+  }
+
+  /** @brief Whether the model has any object from `first` to `last`. */
+  static bool HasDeviceIdObjects(DataModel &model, uint8_t first, uint8_t last, ExceptionCode &error) {
+    ByteView value;
+    for (unsigned id = first; id <= last; ++id) {
+      if (DeviceIdObject(model, static_cast<uint8_t>(id), value, error) || error != ExceptionCode::kNone) {
+        return error == ExceptionCode::kNone;
+      }
+    }
+    return false;
+  }
+
+  static ExceptionCode ReadDeviceId(DataModel &model, ByteView in, ByteSpan out, size_t &size) {
+    if (in.size() != 3 || in[1] < 1 || in[1] > 4) {
+      return ExceptionCode::kIllegalDataValue;
+    }
+    const DeviceIdCode code = static_cast<DeviceIdCode>(in[1]);
+    const uint8_t asked = in[2];
+    ExceptionCode error = ExceptionCode::kNone;
+    ByteView value;
+
+    // A device with no identification at all answers "illegal function", through the model's default
+    const bool has_asked = DeviceIdObject(model, asked, value, error);
+    if (error != ExceptionCode::kNone) {
+      return error;
+    }
+    if (code == DeviceIdCode::kIndividual && !has_asked) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+
+    // What the device has decides its conformity level, whatever was asked for
+    uint8_t level = 1;
+    if (HasDeviceIdObjects(model, device_id::kFirstPrivate, 0xFF, error)) {
+      level = 3;
+    } else if (error == ExceptionCode::kNone &&
+               HasDeviceIdObjects(model, device_id::kVendorUrl, device_id::kUserApplicationName, error)) {
+      level = 2;
+    }
+    if (error != ExceptionCode::kNone) {
+      return error;
+    }
+
+    const uint8_t last = code == DeviceIdCode::kBasic      ? device_id::kMajorMinorRevision
+                         : code == DeviceIdCode::kRegular  ? device_id::kUserApplicationName
+                         : code == DeviceIdCode::kExtended ? uint8_t{0xFF}
+                                                           : asked;
+    // A stream starts at the object asked for, or at the beginning if the device has no such object in the category
+    uint8_t id = has_asked && asked <= last ? asked : uint8_t{0};
+
+    out[0] = kMeiReadDeviceId;
+    out[1] = in[1];
+    out[2] = static_cast<uint8_t>(0x80 | level);  // 0x80: objects can also be asked for one by one
+    out[3] = 0x00;                                // more follows
+    out[4] = 0x00;                                // next object
+    out[5] = 0;                                   // number of objects
+    size = 6;
+    for (;;) {
+      if (DeviceIdObject(model, id, value, error)) {
+        if (size + 2 + value.size() > out.size()) {
+          out[3] = 0xFF;
+          out[4] = id;
+          break;
+        }
+        out[size] = id;
+        out[size + 1] = static_cast<uint8_t>(value.size());
+        if (!value.empty()) {
+          memcpy(&out[size + 2], value.data(), value.size());
+        }
+        size += 2 + value.size();
+        ++out[5];
+      } else if (error != ExceptionCode::kNone) {
+        return error;
+      }
+      if (id >= last) {
+        break;
+      }
+      id = NextDeviceIdObject(id);
+    }
+    return ExceptionCode::kNone;
   }
 
   /** @brief A model that reports more bytes than it was given room for must not make us send past the buffer. */

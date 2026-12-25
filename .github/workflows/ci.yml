@@ -391,6 +391,7 @@ jobs:
         ./build/example_core
         ./build/example_bare_metal
         ./build/example_event_loop
+        timeout 30 ./build/example_gateway
         timeout 30 ./build/example_loopback
 
     - name: Run the master example against both TCP server examples
@@ -760,6 +761,8 @@ jobs:
         # Create ignore file if it doesn't exist
         touch .codespell-ignore || true
 
+        # pipefail: without it the step would report what tee returns and never fail
+        set -o pipefail
         codespell --skip="*.gcda,*.gcno,*.info,*.gcov,build,.git" \
           --ignore-words=.codespell-ignore \
           --check-filenames \
@@ -808,6 +811,8 @@ jobs:
         # What the library adds to a request is the difference between a Modbus row and the socket echo row.
         # It is a few microseconds; the limit is far above the noise of a shared runner and far below the
         # millisecond that a polling wait in the request path would add
+        # pipefail: without it the step would report what tee returns, and the limit would decide nothing
+        set -o pipefail
         ./build-bench/bench_latency --iterations 2000 --max-overhead-us 250 | tee latency.md
         cat latency.md >> $GITHUB_STEP_SUMMARY
 

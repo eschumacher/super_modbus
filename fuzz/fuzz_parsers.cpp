@@ -49,6 +49,26 @@ void Parse(ByteView response, ByteView request, uint16_t count, supermb::ByteOrd
       sum += registers[i];
     }
   }
+  DeviceId id;
+  if (ParseDeviceId(response, id) == Status::kOk) {
+    // A list that was accepted holds exactly the objects it says, each within the response
+    unsigned objects = 0;
+    uint8_t object_id = 0;
+    ByteView value;
+    while (id.Next(object_id, value)) {
+      ++objects;
+      for (size_t i = 0; i < value.size(); ++i) {
+        sum += value[i];
+      }
+    }
+    Require(objects == id.object_count);
+    Require(id.objects.empty());
+    if (response.size() <= kMaxPduSize) {
+      // What the client accepts, an RTU receiver can find the end of
+      const PduLength length = DeterminePduLength(Direction::kResponse, response, order);
+      Require(length.kind == PduLength::kKnown && length.size == response.size());
+    }
+  }
   uint16_t status = 0;
   uint16_t events = 0;
   (void)ParseEventCounter(response, order, status, events);

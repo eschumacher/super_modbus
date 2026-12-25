@@ -109,6 +109,11 @@ int main(int argc, const char *argv[]) {
 
   supermb::TcpSlave slave(1);
   slave.SetAcceptAnyUnitId(true);  // there is one device behind this port, whatever unit id a client is set to
+  // What the device answers when a client asks what it is (function code 43/14)
+  slave.SetDeviceIdentification(supermb::core::device_id::kVendorName, "Super Modbus");
+  slave.SetDeviceIdentification(supermb::core::device_id::kProductCode, "THERMO-1");
+  slave.SetDeviceIdentification(supermb::core::device_id::kMajorMinorRevision, "1.0");
+  slave.SetDeviceIdentification(supermb::core::device_id::kProductName, "Example thermostat");
   Thermostat thermostat(slave);
   std::cout << "Thermostat listening on port " << port << ". Ctrl+C to stop." << std::endl;
 

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "checksum.hpp"
 #include "client.hpp"
+#include "device_id.hpp"
 #include "framing.hpp"
 #include "pdu.hpp"
 #include "status.hpp"
@@ -50,7 +51,8 @@ enum class ReplyKind : uint8_t {
   kEventCounter,    /**< 11: Reply::EventCounter() */
   kExceptionStatus, /**< 7: Reply::ExceptionStatus() */
   kCounted,         /**< 12, 17, 20: Reply::Data() is what follows the byte count */
-  kDiagnostics      /**< 8: Reply::Data() is what follows the sub-function */
+  kDiagnostics,     /**< 8: Reply::Data() is what follows the sub-function */
+  kDeviceId         /**< 43/14: Reply::DeviceId() */
 };
 
 /**
@@ -146,6 +148,16 @@ struct Request {
     return request;
   }
   /**
+   * @brief Function code 43, MEI type 14: what the device says about itself. Read the answer with Reply::DeviceId().
+   * @param object_id Where to start: 0, or DeviceId::next_object_id of a response that said more follows. With
+   *        kIndividual, the one object to read.
+   */
+  static Request ReadDeviceIdentification(uint8_t unit_id, DeviceIdCode code = DeviceIdCode::kBasic,
+                                          uint8_t object_id = 0) {
+    return Make(unit_id, FunctionCode::kEncapsulatedInterface, ReplyKind::kDeviceId, object_id,
+                static_cast<uint8_t>(code));
+  }
+  /**
    * @brief Any PDU (function code and data), such as a user-defined function code.
    * @param expect How to check the response; kAny accepts whatever the device answers with that function code
    */
@@ -214,6 +226,10 @@ inline size_t BuildRequest(const Request &request, ByteOrder order, ByteSpan out
     case FunctionCode::kGetComEventLog:
     case FunctionCode::kReportSlaveID:
       return BuildSimpleRequest(function_code, out);
+    case FunctionCode::kEncapsulatedInterface:
+      return request.value > 0xFF ? 0
+                                  : BuildReadDeviceId(static_cast<DeviceIdCode>(request.value),
+                                                      static_cast<uint8_t>(request.address), out);
     default:
       return 0;
   }
@@ -240,7 +256,7 @@ struct Reply {
   void *context; /**< As given to Start() */
   ByteView pdu;  /**< The response PDU if one arrived (kOk, kException, kMalformedResponse); empty for a broadcast */
   ReplyKind kind;
-  uint16_t count; /**< Quantity that was requested, for kBits and kRegisters */
+  uint16_t count; /**< Quantity that was requested, for kBits and kRegisters; for kDeviceId, the code */
   ByteOrder order;
 
   /** @brief Registers read with function code 3, 4, 23 or 24. Empty unless the status is kOk. */
@@ -285,6 +301,18 @@ struct Reply {
       default:
         return pdu.Skip(1);
     }
+  }
+
+  /**
+   * @brief The device identification read with function code 43/14: take its objects with DeviceId::Next().
+   *        Without objects unless the status is kOk.
+   */
+  core::DeviceId DeviceId() const {
+    core::DeviceId identification;
+    if (status == Status::kOk && kind == ReplyKind::kDeviceId) {
+      (void)ParseDeviceId(pdu, identification);
+    }
+    return identification;
   }
 
   /** @brief The eight exception status outputs read with function code 7. 0 unless the status is kOk. */
@@ -581,6 +609,7 @@ class Client {
     RegisterView registers;
     BitView bits;
     ByteView data;
+    DeviceId id;
     switch (slot.expect) {
       case ReplyKind::kBits:
         return ParseBits(pdu, slot.count, bits);
@@ -598,6 +627,11 @@ class Client {
         return pdu.size() == slot.echo_size && EchoMatches(slot, pdu) ? Status::kOk : Status::kMalformedResponse;
       case ReplyKind::kDiagnostics:
         return pdu.size() >= slot.echo_size && EchoMatches(slot, pdu) ? Status::kOk : Status::kMalformedResponse;
+      case ReplyKind::kDeviceId:
+        // The response repeats what was asked for (unknown if the request was made from bytes)
+        return ParseDeviceId(pdu, id) == Status::kOk && (slot.count == 0 || pdu[2] == slot.count)
+                   ? Status::kOk
+                   : Status::kMalformedResponse;
       default:
         return Status::kOk;
     }

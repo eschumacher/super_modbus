@@ -9,8 +9,8 @@ namespace supermb {
 using detail::FromOs;
 using detail::kNoOsSocket;
 using detail::LastSocketError;
+using detail::Native;
 using detail::OsSocket;
-using detail::ToOs;
 
 UdpTransport UdpTransport::Connect(const std::string &host, uint16_t port) {
   UdpTransport transport;
@@ -90,7 +90,7 @@ UdpTransport &UdpTransport::operator=(UdpTransport &&other) noexcept {
 
 void UdpTransport::Close() noexcept {
   if (socket_ != kNoSocket) {
-    detail::CloseOsSocket(ToOs(socket_));
+    detail::CloseOsSocket(Native(socket_));
     socket_ = kNoSocket;
     port_ = 0;
   }
@@ -102,7 +102,7 @@ int UdpTransport::Read(core::ByteSpan buffer, uint32_t timeout_ms) {
       return -1;
     }
     if (timeout_ms != 0) {
-      const int ready = detail::WaitSocket(ToOs(socket_), false, timeout_ms);
+      const int ready = detail::WaitSocket(Native(socket_), false, timeout_ms);
       if (ready <= 0) {
         return ready;
       }
@@ -110,7 +110,7 @@ int UdpTransport::Read(core::ByteSpan buffer, uint32_t timeout_ms) {
     sockaddr_storage sender{};
     detail::OsSockLen sender_size = sizeof(sender);
     static_assert(sizeof(sender) <= sizeof(peer_), "peer_ has to hold any socket address");
-    auto count = ::recvfrom(ToOs(socket_), reinterpret_cast<char *>(datagram_.data()),
+    auto count = ::recvfrom(Native(socket_), reinterpret_cast<char *>(datagram_.data()),
                             static_cast<detail::OsSize>(datagram_.size()), 0, reinterpret_cast<sockaddr *>(&sender),
                             &sender_size);
     if (count < 0) {
@@ -145,9 +145,9 @@ int UdpTransport::Write(core::ByteView data) {
   std::memcpy(&peer, peer_.data(), std::min(peer_size_, sizeof(peer)));
   for (int attempt = 0; attempt < 2; ++attempt) {
     const auto count =
-        connected_ ? ::send(ToOs(socket_), reinterpret_cast<const char *>(data.data()),
+        connected_ ? ::send(Native(socket_), reinterpret_cast<const char *>(data.data()),
                             static_cast<detail::OsSize>(data.size()), detail::kSendFlags)
-                   : ::sendto(ToOs(socket_), reinterpret_cast<const char *>(data.data()),
+                   : ::sendto(Native(socket_), reinterpret_cast<const char *>(data.data()),
                               static_cast<detail::OsSize>(data.size()), detail::kSendFlags,
                               reinterpret_cast<const sockaddr *>(&peer), static_cast<detail::OsSockLen>(peer_size_));
     if (count >= 0) {
@@ -157,7 +157,7 @@ int UdpTransport::Write(core::ByteView data) {
     if (detail::IsRefused(error) || detail::IsInterrupted(error)) {
       continue;  // news of an earlier datagram, or a signal: this one has not been sent yet
     }
-    if (!detail::IsWouldBlock(error) || detail::WaitSocket(ToOs(socket_), true, 1000) != 1) {
+    if (!detail::IsWouldBlock(error) || detail::WaitSocket(Native(socket_), true, 1000) != 1) {
       break;
     }
   }

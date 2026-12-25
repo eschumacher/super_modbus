@@ -149,6 +149,27 @@ ExceptionCode RegisterBank::ReportServerId(core::ByteSpan out, size_t &size) {
   return ExceptionCode::kNone;
 }
 
+bool RegisterBank::SetDeviceIdObject(uint8_t object_id, std::string_view value) {
+  if (!core::IsDeviceIdObject(object_id) || value.size() > core::kMaxDeviceIdObjectSize) {
+    return false;
+  }
+  device_id_[object_id] = std::string(value);
+  return true;
+}
+
+ExceptionCode RegisterBank::ReadDeviceIdObject(uint8_t object_id, core::ByteView &value) {
+  if (device_id_.empty()) {
+    return ExceptionCode::kIllegalFunction;  // a device that has not been given an identification has none
+  }
+  const auto found = device_id_.find(object_id);
+  if (found == device_id_.end()) {
+    return ExceptionCode::kIllegalDataAddress;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): text as bytes
+  value = core::ByteView(reinterpret_cast<const uint8_t *>(found->second.data()), found->second.size());
+  return ExceptionCode::kNone;
+}
+
 ExceptionCode RegisterBank::Diagnostics(uint16_t /*sub_function*/, core::ByteView data, core::ByteSpan out,
                                         size_t &size) {
   std::copy(data.begin(), data.end(), out.begin());  // every sub-function is echoed

@@ -8,13 +8,13 @@ namespace supermb {
 using detail::FromOs;
 using detail::kNoOsSocket;
 using detail::LastSocketError;
+using detail::Native;
 using detail::OsSocket;
-using detail::ToOs;
 
 TcpTransport::TcpTransport(SocketHandle socket)
     : socket_(socket) {
   if (socket_ != kNoSocket) {
-    detail::PrepareSocket(ToOs(socket_), true);
+    detail::PrepareSocket(Native(socket_), true);
   }
 }
 
@@ -72,7 +72,7 @@ TcpTransport &TcpTransport::operator=(TcpTransport &&other) noexcept {
 
 void TcpTransport::Close() noexcept {
   if (socket_ != kNoSocket) {
-    detail::CloseOsSocket(ToOs(socket_));
+    detail::CloseOsSocket(Native(socket_));
     socket_ = kNoSocket;
   }
 }
@@ -84,7 +84,7 @@ int TcpTransport::Read(core::ByteSpan buffer, uint32_t timeout_ms) {
     }
     // Wait first, unless told not to wait: after a request, the response is normally not there yet
     if (timeout_ms != 0) {
-      const int ready = detail::WaitSocket(ToOs(socket_), false, timeout_ms);
+      const int ready = detail::WaitSocket(Native(socket_), false, timeout_ms);
       if (ready == 0) {
         return 0;
       }
@@ -94,7 +94,7 @@ int TcpTransport::Read(core::ByteSpan buffer, uint32_t timeout_ms) {
       }
     }
     for (;;) {
-      const auto count = ::recv(ToOs(socket_), reinterpret_cast<char *>(buffer_.data()),
+      const auto count = ::recv(Native(socket_), reinterpret_cast<char *>(buffer_.data()),
                                 static_cast<detail::OsSize>(buffer_.size()), 0);
       if (count > 0) {
         position_ = 0;
@@ -124,7 +124,7 @@ int TcpTransport::Write(core::ByteView data) {
   }
   size_t sent = 0;
   while (sent < data.size()) {
-    const auto count = ::send(ToOs(socket_), reinterpret_cast<const char *>(data.data()) + sent,
+    const auto count = ::send(Native(socket_), reinterpret_cast<const char *>(data.data()) + sent,
                               static_cast<detail::OsSize>(data.size() - sent), detail::kSendFlags);
     if (count > 0) {
       sent += static_cast<size_t>(count);
@@ -135,7 +135,7 @@ int TcpTransport::Write(core::ByteView data) {
       continue;
     }
     // The peer is not reading as fast as this is written: give it time, but not for ever
-    if (detail::IsWouldBlock(error) && detail::WaitSocket(ToOs(socket_), true, write_timeout_ms_) == 1) {
+    if (detail::IsWouldBlock(error) && detail::WaitSocket(Native(socket_), true, write_timeout_ms_) == 1) {
       continue;
     }
     Close();  // part of a frame may be on its way; nothing sensible can follow it on this connection
@@ -194,7 +194,7 @@ TcpListener &TcpListener::operator=(TcpListener &&other) noexcept {
 
 void TcpListener::Close() noexcept {
   if (socket_ != kNoSocket) {
-    detail::CloseOsSocket(ToOs(socket_));
+    detail::CloseOsSocket(Native(socket_));
     socket_ = kNoSocket;
     port_ = 0;
   }
@@ -204,10 +204,10 @@ TcpTransport TcpListener::Accept(uint32_t timeout_ms) {
   if (socket_ == kNoSocket) {
     return TcpTransport();
   }
-  if (timeout_ms != 0 && detail::WaitSocket(ToOs(socket_), false, timeout_ms) != 1) {
+  if (timeout_ms != 0 && detail::WaitSocket(Native(socket_), false, timeout_ms) != 1) {
     return TcpTransport();
   }
-  const OsSocket client = ::accept(ToOs(socket_), nullptr, nullptr);
+  const OsSocket client = ::accept(Native(socket_), nullptr, nullptr);
   return client == kNoOsSocket ? TcpTransport() : TcpTransport(FromOs(client));
 }
 

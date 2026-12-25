@@ -53,6 +53,16 @@ class SerialTransport final : public ByteTransport {
   [[nodiscard]] bool IsOpen() const noexcept { return handle_ != -1; }
   void Close() noexcept;
 
+  /**
+   * @brief The port, for your own event loop: a file descriptor on POSIX systems, a HANDLE on Windows; -1 if closed.
+   * @note Read() takes what the port has in one piece and hands it out as asked, so bytes can be waiting here
+   *       while the port has none: before you wait on the port, check Buffered(), or read until Read() returns 0.
+   */
+  [[nodiscard]] std::intptr_t Handle() const noexcept { return handle_; }
+
+  /** @brief Bytes that have been received from the port and not yet been read. */
+  [[nodiscard]] size_t Buffered() const noexcept { return size_ - position_; }
+
   /** @brief Throw away what has been received and not read yet, for example the noise from plugging in a cable. */
   void DiscardInput() noexcept;
 

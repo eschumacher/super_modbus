@@ -7,7 +7,9 @@ Every example is built by `cmake -S . -B build -DBUILD_EXAMPLES=ON && cmake --bu
 | You have | Start from | Uses |
 |---|---|---|
 | A microcontroller, an RTOS task or any codebase with its own I/O | `example_bare_metal.cpp` | core only (C++11, no heap, no OS) |
-| An event loop or many connections | `example_tcp_server.cpp` | core only |
+| An event loop or an async framework, as a client | `example_event_loop.cpp` | core only |
+| An event loop or many connections, as a server | `example_tcp_server.cpp` | core only |
+| Devices on a serial line that TCP clients should reach | `example_gateway.cpp` | core and transports |
 | An OS and a device to talk to | `example_master.cpp` | blocking classes |
 | An OS and data to publish | `example_slave.cpp` | blocking classes |
 | No hardware at all | `example_core.cpp`, `example_master_slave_loopback.cpp` | both |
@@ -34,6 +36,14 @@ An RTU server the way firmware would write it: a UART receive interrupt fills a 
 
 It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/example_bare_metal.cpp`), which CI checks.
 
+### `example_event_loop.cpp`
+
+A Modbus TCP client in a single-threaded `poll()` loop on `core::Client`: three requests in flight at once, matched to their responses by transaction id, and a fourth that times out. The loop sleeps until bytes arrive or the next timeout is due, whichever comes first; the library calls back when a request has ended. The same shape fits any reactor (epoll, asio, libuv, Qt, an RTOS queue). Linux.
+
+```bash
+./build/example_event_loop
+```
+
 ### `example_tcp_server.cpp`
 
 A Modbus TCP server for any number of clients in one thread with `poll()`: one `ServerSession<MbapFraming>` per connection, all sharing one `DataModel`. Requests may arrive split over several reads or several to a read. Linux.
@@ -41,6 +51,15 @@ A Modbus TCP server for any number of clients in one thread with `poll()`: one `
 ```bash
 ./build/example_tcp_server 5502
 mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
+```
+
+### `example_gateway.cpp`
+
+A Modbus TCP to RTU gateway in one thread: TCP clients reach the devices on a serial line. Requests from any number of clients queue for the line, each response goes back under the transaction id its client used, a device that does not answer is reported with exception 0x0B, and unit 0 is passed on as a broadcast. It never looks inside a request, so it passes on function codes it does not know. The Modbus is the event-driven core (`core::Client<RtuFraming>` for the line, an `MbapFraming::Decoder` per client); the sockets and the serial port are the library's transports, read without waiting and watched with `poll()` through their handles. Linux.
+
+```bash
+./build/example_gateway                          # shows itself at work on a simulated line
+./build/example_gateway /dev/ttyUSB0 19200 1502  # serial port, baud rate, TCP port
 ```
 
 ## Blocking classes

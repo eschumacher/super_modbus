@@ -48,7 +48,20 @@ class DataModel {
   virtual ExceptionCode Diagnostics(uint16_t /*sub_function*/, ByteView /*data*/, ByteSpan /*out*/, size_t & /*size*/) {
     return Unsupported();
   }
-  /** @brief Any function code the library does not know. `request` and `out` exclude the function code itself. */
+  /**
+   * @brief One object of the device identification (function code 43, MEI type 14; see device_id.hpp).
+   *
+   * Point `value` at the object's bytes, normally text: `value = DeviceIdText("Acme")`. They are copied before the
+   * server returns. Return kIllegalDataAddress for an object the device does not have; objects 0 (vendor name),
+   * 1 (product code) and 2 (revision) are mandatory. The server does the rest: categories, responses that
+   * continue in the next one, and requests for a single object.
+   */
+  virtual ExceptionCode ReadDeviceIdObject(uint8_t /*object_id*/, ByteView & /*value*/) { return Unsupported(); }
+  /**
+   * @brief Any function code the library does not know, and function code 43 with any MEI type but 14.
+   *
+   * `request` and `out` exclude the function code itself.
+   */
   virtual ExceptionCode HandleCustom(uint8_t /*function_code*/, ByteView /*request*/, ByteSpan /*out*/,
                                      size_t & /*size*/) {
     return Unsupported();

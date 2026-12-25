@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <tuple>
 #include <vector>
 #include "super_modbus/super_modbus.hpp"
@@ -59,6 +60,11 @@ void Serve(FuzzTransport &transport, const supermb::WireFormatOptions &options, 
   slave.AddFloatRange(1000, 8);
   slave.SetFIFOQueue(0, {1, 2, 3});
   slave.SetFIFOQueue(1, std::vector<uint16_t>(40, 9));
+  slave.SetDeviceIdentification(0, "vendor");
+  slave.SetDeviceIdentification(1, "");
+  slave.SetDeviceIdentification(2, std::string(244, 'r'));
+  slave.SetDeviceIdentification(5, std::string(130, 'm'));
+  slave.SetDeviceIdentification(0x80, std::string(200, 'o'));
   slave.SetAcceptAnyUnitId(any_unit);
   while (!transport.Empty()) {
     if (poll) {
@@ -116,6 +122,10 @@ void Ask(FuzzTransport &transport, const supermb::WireFormatOptions &options, ui
     Check(result->size() >= 6);
   }
   (void)master.ReportSlaveID(1);
+  if (const auto result = master.ReadDeviceIdentification(1, supermb::core::DeviceIdCode::kExtended)) {
+    Check(result->conformity_level <= 0x7F);
+  }
+  (void)master.ReadDeviceIdentificationObject(1, 2);
   if (const auto result = master.ReadFileRecord(1, wanted)) {
     Check(result->size() == 2);
   }

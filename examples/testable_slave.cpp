@@ -17,6 +17,8 @@
 #include <iostream>
 #include <csignal>
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/transport/serial_transport.hpp"
 
@@ -84,6 +86,11 @@ int main(int argc, const char *argv[]) {
   // Set up FIFO queue at address 0
   std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
+  slave.SetDeviceIdentification(supermb::core::device_id::kVendorName, "Super Modbus");
+  slave.SetDeviceIdentification(supermb::core::device_id::kProductCode, "testable_slave");
+  slave.SetDeviceIdentification(supermb::core::device_id::kMajorMinorRevision, "1.0");
+  slave.SetDeviceIdentification(supermb::core::device_id::kModelName, std::string(200, 'm'));  // fills a response
+  slave.SetDeviceIdentification(0x80, std::string(100, 'x'));                                  // needs a second
   std::cout << "  FIFO Queue at address 0: " << fifo_data.size() << " entries\n";
 
   std::cout << "\n";

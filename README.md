@@ -159,6 +159,11 @@ auto written = master.WriteMultipleRegisters(1, 0, values);
 
 auto coils = master.ReadCoils(1, 0, 8);                    // Result<std::vector<bool>>
 
+// What the device says it is (function code 43/14)
+if (auto id = master.ReadDeviceIdentification(1)) {
+    std::string vendor = id->Get(supermb::core::device_id::kVendorName);
+}
+
 // Anything the typed calls do not offer, such as a vendor's function code: send the PDU, get the response PDU
 const uint8_t pdu[] = {0x41, 0x01, 0x02};
 auto response = master.Execute(supermb::core::Request::Pdu(1, pdu));
@@ -178,6 +183,7 @@ slave.AddHoldingRegisters({0, 100});  // addresses 0-99
 slave.AddInputRegisters({0, 50});
 slave.AddCoils({0, 16});
 slave.SetInputRegister(0, 215);       // your application updates the values
+slave.SetDeviceIdentification(supermb::core::device_id::kVendorName, "Acme");   // optional: what it says it is
 
 // Serve requests. In a thread of its own, wait in the transport: no sleep needed
 while (running) {
@@ -302,6 +308,7 @@ All standard Modbus function codes are implemented in both RTU and TCP variants 
 - **FC 22**: Mask Write Register
 - **FC 23**: Read/Write Multiple Registers
 - **FC 24**: Read FIFO Queue
+- **FC 43 / MEI 14**: Read Device Identification (basic, regular and extended objects, stream and individual access)
 
 All function codes are fully tested with comprehensive test coverage for RTU, TCP, and ASCII implementations.
 
@@ -392,6 +399,8 @@ make
 ./example_core                            # portable core: client and server through two buffers
 ./example_bare_metal                      # portable core: RTU server as firmware would write it (simulated on a PC)
 ./example_event_loop                      # portable core: TCP client in a poll() loop, pipelined requests, no sleeps
+./example_gateway                         # TCP to RTU gateway in one thread (here: on a simulated serial line)
+./example_gateway /dev/ttyUSB0 19200 1502 # ... and on a real one
 ./example_loopback                        # blocking master and slave in one process
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients on the core alone

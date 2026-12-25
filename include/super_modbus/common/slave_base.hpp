@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 #include "../core/framing.hpp"
 #include "../core/server.hpp"
@@ -66,6 +67,19 @@ class SlaveBase {
    */
   void SetFIFOQueue(uint16_t fifo_address, const std::vector<uint16_t> &queue_data) {
     bank_.SetFifo(fifo_address, queue_data);
+  }
+
+  /**
+   * @brief Say what the device is, for clients that ask with Read Device Identification (function code 43/14).
+   *
+   * `slave.SetDeviceIdentification(core::device_id::kVendorName, "Acme")`. Objects 0 (vendor name), 1 (product
+   * code) and 2 (revision) are mandatory once any is set; 3 to 6 are optional; 0x80 to 0xFF are your own. Until the
+   * first object is set, the slave answers such requests with "illegal function".
+   *
+   * @return false if the object number is reserved (7 to 0x7F) or the value is longer than 244 bytes
+   */
+  bool SetDeviceIdentification(uint8_t object_id, std::string_view value) {
+    return bank_.SetDeviceIdObject(object_id, value);
   }
 
   /**

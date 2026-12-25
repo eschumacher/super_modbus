@@ -253,14 +253,17 @@ Result Core(int iterations) {
 int main(int argc, char *argv[]) {
   int iterations = 2000;
   double max_overhead_us = -1;
+  bool understood = argc % 2 == 1;
   for (int i = 1; i + 1 < argc; i += 2) {
     if (std::strcmp(argv[i], "--iterations") == 0) {
       iterations = std::atoi(argv[i + 1]);
     } else if (std::strcmp(argv[i], "--max-overhead-us") == 0) {
       max_overhead_us = std::atof(argv[i + 1]);
+    } else {
+      understood = false;  // a limit that was mistyped must not pass for a limit that was met
     }
   }
-  if (iterations < 100) {
+  if (!understood || iterations < 100) {
     std::fprintf(stderr, "usage: %s [--iterations N (at least 100)] [--max-overhead-us N]\n", argv[0]);
     return 2;
   }

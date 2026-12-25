@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
+#include <map>
 #include <string>
 #include <vector>
 #include "../support/test_support.hpp"
@@ -189,7 +190,8 @@ const std::vector<Case> &Cases() {
       {"ReadFIFOQueue short request", {0x18, 0x04}, {0x98, 0x03}},
       // Function codes the slave does not implement
       {"Unknown function code", {0x41, 0x01, 0x02}, {0xC1, 0x01}},
-      {"Encapsulated interface transport", {0x2B, 0x0E, 0x01, 0x00}, {0xAB, 0x01}},
+      {"ReadDeviceIdentification of a slave that was given none", {0x2B, 0x0E, 0x01, 0x00}, {0xAB, 0x01}},
+      {"Encapsulated interface, another protocol", {0x2B, 0x0D, 0x00}, {0xAB, 0x01}},
       {"Function code 0", {0x00}, {0x80, 0x01}},
   };
   return cases;
@@ -772,6 +774,99 @@ TYPED_TEST(Slave, RefusesMoreFileRecordsThanARequestCanHold) {
 // ---------------------------------------------------------------------------------------------------------------------
 // ProcessPdu(): for applications with their own framing
 // ---------------------------------------------------------------------------------------------------------------------
+
+TYPED_TEST(Slave, IdentifiesItself) {
+  auto &slave = this->slave;
+  EXPECT_TRUE(slave.SetDeviceIdentification(core::device_id::kVendorName, "Acme"));
+  EXPECT_TRUE(slave.SetDeviceIdentification(core::device_id::kProductCode, "X1"));
+  EXPECT_TRUE(slave.SetDeviceIdentification(core::device_id::kMajorMinorRevision, "1.0"));
+  const Bytes basic{0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x03,  //
+                    0x00, 0x04, 'A',  'c',  'm',  'e',         //
+                    0x01, 0x02, 'X',  '1',                     //
+                    0x02, 0x03, '1',  '.',  '0'};
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x01, 0x00}), basic);
+
+  // Over the wire as well: RTU has to know where the request ends
+  ASSERT_TRUE(this->Deliver({0x2B, 0x0E, 0x01, 0x00}));
+  EXPECT_EQ(this->Sent().pdu, basic);
+
+  // Optional objects and the device's own raise what it says it has
+  EXPECT_TRUE(slave.SetDeviceIdentification(core::device_id::kProductName, "Pump"));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x01, 0x00})[3], 0x82);
+  EXPECT_TRUE(slave.SetDeviceIdentification(0x80, std::string(244, 'x')));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x01, 0x00})[3], 0x83);
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x04, 0x04}),
+            (Bytes{0x2B, 0x0E, 0x04, 0x83, 0x00, 0x00, 0x01, 0x04, 0x04, 'P', 'u', 'm', 'p'}));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x04, 0x80}).size(), core::kMaxPduSize);
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x04, 0x05}), (Bytes{0xAB, 0x02}));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x07, 0x00}), (Bytes{0xAB, 0x03}));
+
+  // A value can be replaced
+  EXPECT_TRUE(slave.SetDeviceIdentification(core::device_id::kProductCode, "X2"));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x04, 0x01}),
+            (Bytes{0x2B, 0x0E, 0x04, 0x83, 0x00, 0x00, 0x01, 0x01, 0x02, 'X', '2'}));
+
+  // What cannot be an object is refused and changes nothing
+  EXPECT_FALSE(slave.SetDeviceIdentification(0x07, "reserved"));
+  EXPECT_FALSE(slave.SetDeviceIdentification(0x7F, "reserved"));
+  EXPECT_FALSE(slave.SetDeviceIdentification(0x81, std::string(245, 'x')));
+  EXPECT_EQ(this->Execute({0x2B, 0x0E, 0x04, 0x81}), (Bytes{0xAB, 0x02}));
+}
+
+TYPED_TEST(Slave, AMasterReadsItsIdentification) {
+  // The library's master against the library's slave, through a transport that hands each side what the other wrote
+  typename TypeParam::Slave slave(kUnit);
+  slave.SetDeviceIdentification(core::device_id::kVendorName, std::string(200, 'v'));
+  slave.SetDeviceIdentification(core::device_id::kProductCode, "X1");
+  slave.SetDeviceIdentification(core::device_id::kMajorMinorRevision, std::string(240, 'r'));
+  slave.SetDeviceIdentification(core::device_id::kModelName, "M5");
+  slave.SetDeviceIdentification(0xC0, "own");
+
+  ScriptedTransport to_master;
+  // Each request is answered by the slave before the master reads
+  struct Link : public PollingTransport {
+    Link(typename TypeParam::Slave &device, ScriptedTransport &line)
+        : device_(device),
+          line_(line) {}
+    int ReadAvailable(core::ByteSpan buffer) override { return line_.ReadAvailable(buffer); }
+    int Write(core::ByteView data) override {
+      ScriptedTransport to_slave;
+      to_slave.Receive(Bytes(data.begin(), data.end()));
+      (void)device_.ProcessIncomingFrame(to_slave, 2000);
+      for (const Bytes &frame : to_slave.written) {
+        line_.Receive(frame);
+      }
+      return static_cast<int>(data.size());
+    }
+    typename TypeParam::Slave &device_;
+    ScriptedTransport &line_;
+  } link(slave, to_master);
+
+  typename TypeParam::Master master(link);
+  const auto basic = master.ReadDeviceIdentification(kUnit);
+  ASSERT_TRUE(basic.has_value());
+  EXPECT_EQ(basic->conformity_level, 3);
+  EXPECT_TRUE(basic->individual_access);
+  EXPECT_EQ(basic->objects,
+            (std::map<uint8_t, std::string>{{0, std::string(200, 'v')}, {1, "X1"}, {2, std::string(240, 'r')}}));
+
+  const auto all = master.ReadDeviceIdentification(kUnit, core::DeviceIdCode::kExtended);
+  ASSERT_TRUE(all.has_value());
+  EXPECT_EQ(all->objects.size(), 5U);
+  EXPECT_EQ(all->Get(core::device_id::kModelName), "M5");
+  EXPECT_EQ(all->Get(0xC0), "own");
+
+  const auto model = master.ReadDeviceIdentificationObject(kUnit, core::device_id::kModelName);
+  ASSERT_TRUE(model.has_value());
+  EXPECT_EQ(*model, "M5");
+  EXPECT_EQ(master.ReadDeviceIdentificationObject(kUnit, core::device_id::kVendorUrl).exception(),
+            ExceptionCode::kIllegalDataAddress);
+
+  typename TypeParam::Slave anonymous(kUnit);
+  Link silent(anonymous, to_master);
+  typename TypeParam::Master other(silent);
+  EXPECT_EQ(other.ReadDeviceIdentification(kUnit).exception(), ExceptionCode::kIllegalFunction);
+}
 
 TYPED_TEST(Slave, ProcessPduReturnsTheResponsePdu) {
   EXPECT_EQ(this->slave.ProcessPdu(Bytes{0x03, 0x00, 0x02, 0x00, 0x01}), (Bytes{0x03, 0x02, 0x01, 0x02}));

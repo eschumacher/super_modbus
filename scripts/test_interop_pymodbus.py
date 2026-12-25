@@ -9,6 +9,7 @@ them against somebody else's reading of the specification, in both directions an
   3. raw sockets                       ->  example_tcp_server: split, pipelined and concurrent requests
   4. example_master (RtuMaster)        ->  pymodbus RTU server, over a pseudo-terminal pair
   5. pymodbus RTU client               ->  testable_slave (RtuSlave), over a pseudo-terminal pair
+  6. pymodbus TCP clients              ->  example_gateway  ->  testable_slave on the pseudo-terminal pair
 
 Usage: test_interop_pymodbus.py [build_dir]      (default: build)
 Needs: pip install pymodbus==3.17.0 pyserial; socat for parts 4 and 5 (skipped with a notice if missing).
@@ -172,6 +173,25 @@ def exercise(client, unit, what):
         check(f"{what}: largest read (125 registers)", ok(response) and len(response.registers) == 125)
 
 
+def identification(client, unit, what, expected):
+    """Read the device identification the way pymodbus does, following "more follows" by hand."""
+    response = client.read_device_information(read_code=1, object_id=0, device_id=unit)
+    check(f"{what}: basic device identification",
+          not response.isError() and {key: response.information[key] for key in (0, 1, 2)} == expected,
+          repr(getattr(response, "information", response)))
+    objects = {}
+    start = 0
+    for _ in range(8):
+        response = client.read_device_information(read_code=3, object_id=start, device_id=unit)
+        if response.isError():
+            break
+        objects.update(response.information)
+        if response.more_follows != 0xFF:
+            break
+        start = response.next_object_id
+    return objects
+
+
 def pymodbus_against_tcp_servers():
     print("\n2. pymodbus client against the library's TCP servers")
     for program, what in (("example_slave", "TcpSlave"), ("example_tcp_server", "core")):
@@ -184,6 +204,19 @@ def pymodbus_against_tcp_servers():
         client = ModbusTcpClient("127.0.0.1", port=port, timeout=2)
         check(f"{what}: connect", client.connect())
         exercise(client, 1, what)
+        if program == "example_slave":
+            objects = identification(client, 1, what, {0: b"Super Modbus", 1: b"THERMO-1", 2: b"1.0"})
+            check(f"{what}: every identification object", objects.get(4) == b"Example thermostat" and len(objects) == 4,
+                  repr(objects))
+            response = client.read_device_information(read_code=4, object_id=1, device_id=1)
+            check(f"{what}: one identification object",
+                  not response.isError() and response.information == {1: b"THERMO-1"})
+            response = client.read_device_information(read_code=4, object_id=6, device_id=1)
+            check(f"{what}: an object it does not have gives exception 2",
+                  response.isError() and response.exception_code == 2)
+        else:
+            response = client.read_device_information(read_code=1, object_id=0, device_id=1)
+            check(f"{what}: no identification gives exception 1", response.isError() and response.exception_code == 1)
         # Both servers are set up to answer whatever unit id the client uses, 0 and 255 included
         for unit in (0, 255, 17):
             response = client.read_holding_registers(5, count=1, device_id=unit)
@@ -306,20 +339,97 @@ def pymodbus_against_rtu_slave():
         check("RtuSlave: report server id", not response.isError())
         response = client.diag_query_data(msg=b"\xa5\x37", device_id=1)
         check("RtuSlave: diagnostics echo", not response.isError())
+        # Over RTU the receiver has to find the end of these responses from the objects in them
+        objects = identification(client, 1, "RtuSlave", {0: b"Super Modbus", 1: b"testable_slave", 2: b"1.0"})
+        check("RtuSlave: identification that takes several responses",
+              objects.get(5) == b"m" * 200 and objects.get(0x80) == b"x" * 100 and len(objects) == 5, repr(objects))
         client.close()
         stop(slave)
 
     with_serial_pair(body)
 
 
+def pymodbus_through_the_gateway():
+    print("\n6. pymodbus TCP clients through example_gateway to testable_slave (RtuSlave)")
+
+    def body(slave_end, gateway_end):
+        port = free_port()
+        slave = start(os.path.join(BUILD, "testable_slave"), slave_end, "19200", "1")
+        time.sleep(0.5)
+        gateway = start(os.path.join(BUILD, "example_gateway"), gateway_end, "19200", str(port))
+        if not wait_for_port(port):
+            check("example_gateway started", False)
+            stop(gateway)
+            stop(slave)
+            return
+        client = ModbusTcpClient("127.0.0.1", port=port, timeout=3)
+        check("gateway: connect", client.connect())
+        exercise(client, 1, "gateway")
+        objects = identification(client, 1, "gateway", {0: b"Super Modbus", 1: b"testable_slave", 2: b"1.0"})
+        check("gateway: identification that takes several responses", len(objects) == 5, repr(objects))
+        response = client.report_device_id(device_id=1)
+        check("gateway: a function code the gateway knows nothing about passes through", not response.isError())
+
+        # Nobody is unit 7: the gateway says so itself, after the second it gives a device to answer
+        started = time.monotonic()
+        response = client.read_holding_registers(0, count=1, device_id=7)
+        waited = time.monotonic() - started
+        check("gateway: a unit that does not answer gives exception 0x0B",
+              response.isError() and getattr(response, "exception_code", None) == 0x0B, repr(response))
+        check("gateway: ... after the response timeout of one second", 0.9 < waited < 1.5, f"{waited:.2f} s")
+        response = client.read_holding_registers(5, count=1, device_id=1)
+        check("gateway: and the line is free again", not response.isError() and response.registers == [0x12EF])
+
+        # Requests from several clients at once, and three from one of them, queue for the one line.
+        # Each answer goes back to its own client under its own transaction id.
+        read = [struct.pack(">BHH", 0x03, 20 + index, 1) for index in range(8)]
+        clients = [socket.create_connection(("127.0.0.1", port), timeout=3) for _ in range(6)]
+        clients[0].sendall(mbap(100, 1, read[0]) + mbap(101, 1, read[6]) + mbap(102, 1, read[7]))
+        for index, connection in enumerate(clients[1:], start=1):
+            connection.sendall(mbap(100 + 10 * index, 1, read[index]))
+        expected = client.read_holding_registers(20, count=8, device_id=1).registers
+
+        def answer(transaction, index):
+            return mbap(transaction, 1, struct.pack(">BBH", 0x03, 2, expected[index]))
+
+        check("gateway: three requests sent at once by one client are answered in order",
+              receive(clients[0], 33) == answer(100, 0) + answer(101, 6) + answer(102, 7))
+        check("gateway: five more clients each get their own answer",
+              [receive(connection, 11) for connection in clients[1:]]
+              == [answer(100 + 10 * index, index) for index in range(1, 6)])
+
+        # A broadcast is passed on and not answered; the next request finds the line free
+        clients[1].sendall(mbap(7, 0, struct.pack(">BHH", 0x06, 30, 0x4321)))
+        clients[1].sendall(mbap(8, 1, struct.pack(">BHH", 0x03, 30, 1)))
+        check("gateway: a broadcast reaches the device and only the request after it is answered",
+              receive(clients[1], 11) == mbap(8, 1, struct.pack(">BBH", 0x03, 2, 0x4321)))
+
+        # A client that leaves with a request on the line does not disturb the others
+        clients[2].sendall(mbap(1, 7, read[0]))
+        clients[2].close()
+        clients[3].sendall(mbap(2, 1, read[3]))
+        check("gateway: a client that leaves before its answer does not hold up the next",
+              receive(clients[3], 11) == answer(2, 3))
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as stranger:
+            stranger.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            check("gateway: a connection that is not Modbus is closed", receive(stranger, 1) == b"")
+        for connection in clients:
+            connection.close()
+        client.close()
+        stop(gateway)
+        stop(slave)
+
+    with_serial_pair(body)
+
+
 def main():
-    for program in ("example_master", "example_slave", "example_tcp_server", "testable_slave"):
+    for program in ("example_master", "example_slave", "example_tcp_server", "example_gateway", "testable_slave"):
         if not os.path.exists(os.path.join(BUILD, program)):
             print(f"{os.path.join(BUILD, program)} not found: build the examples first (cmake -DBUILD_EXAMPLES=ON)")
             return 2
     try:
         for part in (master_against_pymodbus_tcp, pymodbus_against_tcp_servers, raw_tcp_against_core_server,
-                     master_against_pymodbus_rtu, pymodbus_against_rtu_slave):
+                     master_against_pymodbus_rtu, pymodbus_against_rtu_slave, pymodbus_through_the_gateway):
             try:
                 part()
             except (ModbusException, OSError, subprocess.SubprocessError) as error:

@@ -56,6 +56,27 @@ inline PduLength CountedPduLength(ByteView pdu, size_t index) {
   return pdu.size() <= index ? need : MakePduLength(index + 1 + pdu[index]);
 }
 
+/** @brief Length of a Read Device Identification response: a header, then objects that each give their own length. */
+inline PduLength DeviceIdResponseLength(ByteView pdu) {
+  const PduLength invalid = {PduLength::kInvalid, 0};
+  size_t position = 7;  // function code, MEI type, code, conformity, more follows, next object, number of objects
+  if (pdu.size() < position) {
+    const PduLength need_header = {PduLength::kNeedMore, position};
+    return need_header;
+  }
+  for (uint8_t i = 0; i < pdu[6]; ++i) {
+    if (pdu.size() < position + 2) {
+      const PduLength need_object = {PduLength::kNeedMore, position + 2};
+      return need_object;
+    }
+    position += 2U + pdu[position + 1];
+    if (position > kMaxPduSize) {
+      return invalid;
+    }
+  }
+  return MakePduLength(position);
+}
+
 /** @brief Work out the length of a PDU from its leading bytes. RTU has no length field, so it depends on this. */
 inline PduLength DeterminePduLength(Direction direction, ByteView pdu, ByteOrder order) {
   const PduLength need_function_code = {PduLength::kNeedMore, 1};
@@ -103,6 +124,16 @@ inline PduLength DeterminePduLength(Direction direction, ByteView pdu, ByteOrder
       }
       const PduLength need_count = {PduLength::kNeedMore, 3};
       return pdu.size() < 3 ? need_count : MakePduLength(3 + static_cast<size_t>(LoadU16(&pdu[1], order)));
+    }
+    case FunctionCode::kEncapsulatedInterface: {
+      const PduLength need_type = {PduLength::kNeedMore, 2};
+      if (pdu.size() < 2) {
+        return need_type;
+      }
+      if (pdu[1] != kMeiReadDeviceId) {
+        return unknown;
+      }
+      return request ? MakePduLength(4) : DeviceIdResponseLength(pdu);
     }
     default:
       return unknown;

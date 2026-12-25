@@ -222,7 +222,12 @@ class Session {
         request = Request::WriteFileRecord(unit_id, 4, address, Span<const uint16_t>(registers, count));
         break;
       case 14:
-        request = Request::Pdu(unit_id, input.Bytes(input.Byte()), static_cast<ReplyKind>(count % 9));
+        request = Request::Pdu(unit_id, input.Bytes(input.Byte()), static_cast<ReplyKind>(count % 10));
+        break;
+      case 15:
+        // Also codes there are none of, which must be refused
+        request = Request::ReadDeviceIdentification(unit_id, static_cast<supermb::core::DeviceIdCode>(count % 6),
+                                                    static_cast<uint8_t>(address));
         break;
       default:
         break;

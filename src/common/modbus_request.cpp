@@ -68,7 +68,7 @@ bool ModbusRequest::SetAddressSpan(AddressSpan address_span) {
   return true;
 }
 
-bool ModbusRequest::SetWriteSingleRegisterData(uint16_t register_address, int16_t register_value) {
+bool ModbusRequest::SetWriteSingleRegisterData(uint16_t register_address, uint16_t register_value) {
   if (function_code_ != FunctionCode::kWriteSingleReg) {
     assert(false);
     return false;
@@ -77,7 +77,7 @@ bool ModbusRequest::SetWriteSingleRegisterData(uint16_t register_address, int16_
   data_.clear();
   data_.resize(4);
   EncodeU16(register_address, byte_order_, &data_[0]);
-  EncodeU16(static_cast<uint16_t>(register_value), byte_order_, &data_[2]);
+  EncodeU16(register_value, byte_order_, &data_[2]);
 
   return true;
 }
@@ -98,7 +98,7 @@ bool ModbusRequest::SetWriteSingleCoilData(uint16_t coil_address, bool coil_valu
 }
 
 bool ModbusRequest::SetWriteMultipleRegistersData(uint16_t start_address, uint16_t count,
-                                                  std::span<const int16_t> values) {
+                                                  std::span<const uint16_t> values) {
   if (function_code_ != FunctionCode::kWriteMultRegs) {
     assert(false);
     return false;
@@ -114,7 +114,7 @@ bool ModbusRequest::SetWriteMultipleRegistersData(uint16_t start_address, uint16
   EncodeU16(count, byte_order_, &data_[2]);
   data_[4] = static_cast<uint8_t>(count * 2);
   for (size_t i = 0; i < values.size(); ++i) {
-    EncodeU16(static_cast<uint16_t>(values[i]), byte_order_, &data_[5 + i * 2]);
+    EncodeU16(values[i], byte_order_, &data_[5 + i * 2]);
   }
 
   return true;
@@ -194,7 +194,7 @@ bool ModbusRequest::SetMaskWriteRegisterData(uint16_t address, uint16_t and_mask
 }
 
 bool ModbusRequest::SetReadWriteMultipleRegistersData(uint16_t read_start, uint16_t read_count, uint16_t write_start,
-                                                      uint16_t write_count, std::span<const int16_t> write_values) {
+                                                      uint16_t write_count, std::span<const uint16_t> write_values) {
   if (function_code_ != FunctionCode::kReadWriteMultRegs) {
     assert(false);
     return false;
@@ -214,7 +214,7 @@ bool ModbusRequest::SetReadWriteMultipleRegistersData(uint16_t read_start, uint1
   EncodeU16(write_count, byte_order_, &data_[6]);
   data_[8] = static_cast<uint8_t>(write_count * 2);
   for (size_t i = 0; i < write_values.size(); ++i) {
-    EncodeU16(static_cast<uint16_t>(write_values[i]), byte_order_, &data_[9 + i * 2]);
+    EncodeU16(write_values[i], byte_order_, &data_[9 + i * 2]);
   }
 
   return true;
@@ -282,7 +282,7 @@ bool ModbusRequest::SetReadFileRecordData(std::span<const std::tuple<uint16_t, u
 }
 
 bool ModbusRequest::SetWriteFileRecordData(
-    std::span<const std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records) {
+    std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
   if (function_code_ != FunctionCode::kWriteFileRecord) {
     assert(false);
     return false;
@@ -326,8 +326,8 @@ bool ModbusRequest::SetWriteFileRecordData(
     EncodeU16(record_length, byte_order_, &data_[offset]);
     offset += 2;
 
-    for (int16_t value : record_data) {
-      EncodeU16(static_cast<uint16_t>(value), byte_order_, &data_[offset]);
+    for (uint16_t value : record_data) {
+      EncodeU16(value, byte_order_, &data_[offset]);
       offset += 2;
     }
   }

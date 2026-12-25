@@ -43,8 +43,14 @@ class Span {
 
   /** @brief View of the first `count` elements (clamped to size()). */
   constexpr Span First(size_t count) const { return Span(data_, count < size_ ? count : size_); }
-  /** @brief View without the first `count` elements (clamped to size()). */
-  constexpr Span Skip(size_t count) const { return count < size_ ? Span(data_ + count, size_ - count) : Span(); }
+  /**
+   * @brief View without the first `count` elements (clamped to size()).
+   *
+   * An empty result still points into (the end of) the original buffer, so its data() can be handed to memcpy().
+   */
+  constexpr Span Skip(size_t count) const {
+    return count < size_ ? Span(data_ + count, size_ - count) : Span(data_ + size_, 0);
+  }
 
  private:
   T *data_;

@@ -36,9 +36,9 @@ TEST(EventLog, EventLogPopulation) {
   RtuRequest log_req{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse log_resp = slave.Process(log_req);
 
-  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 7);
+  ASSERT_GE(data.size(), 9);
   EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   // Verify structure (standard Modbus big-endian: high byte first)
@@ -72,9 +72,9 @@ TEST(EventLog, EventLogOverflow) {
   RtuRequest log_req{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse log_resp = slave.Process(log_req);
 
-  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 7);
+  ASSERT_GE(data.size(), 9);
   EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   uint16_t event_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
@@ -107,9 +107,9 @@ TEST(EventLog, EventLogContent) {
   RtuRequest log_req{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse log_resp = slave.Process(log_req);
 
-  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 7);
+  ASSERT_GE(data.size(), 9);
   EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   // One byte per event: 0x80 = message received, 0x40 = normal response sent
@@ -133,9 +133,9 @@ TEST(EventLog, MessageCountTracking) {
   RtuRequest log_req{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse log_resp = slave.Process(log_req);
 
-  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 7);
+  ASSERT_GE(data.size(), 9);
   EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   uint16_t message_count = (static_cast<uint16_t>(data[5]) << 8) | data[6];
@@ -157,9 +157,9 @@ TEST(EventLog, EventLogAfterException) {
   RtuRequest log_req{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse log_resp = slave.Process(log_req);
 
-  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 7);
+  ASSERT_GE(data.size(), 9);
   EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   uint16_t event_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];

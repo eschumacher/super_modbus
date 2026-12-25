@@ -21,7 +21,7 @@ TEST(RemainingFunctionCodes, ReadExceptionStatus) {
   RtuRequest request{{kSlaveId, FunctionCode::kReadExceptionStatus}};
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_EQ(data.size(), 1);
   // Exception status should be a byte value
@@ -37,7 +37,7 @@ TEST(RemainingFunctionCodes, Diagnostics) {
   request.SetDiagnosticsData(0x0000, test_data);
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   // Should echo back the data (sub-function + test data)
   ASSERT_GE(data.size(), 3);
@@ -50,7 +50,7 @@ TEST(RemainingFunctionCodes, GetComEventCounter) {
   RtuRequest request{{kSlaveId, FunctionCode::kGetComEventCounter}};
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_EQ(data.size(), 4);  // Status (2) + Event count (2)
   EXPECT_EQ(data[0], 0x00);   // Status should be 0x0000 (not busy)
@@ -74,7 +74,7 @@ TEST(RemainingFunctionCodes, GetComEventLog) {
   RtuRequest request{{kSlaveId, FunctionCode::kGetComEventLog}};
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_GE(data.size(), 7);  // Byte count (1) + status (2) + event count (2) + message count (2)
 
@@ -94,7 +94,7 @@ TEST(RemainingFunctionCodes, ReportSlaveID) {
   RtuRequest request{{kSlaveId, FunctionCode::kReportSlaveID}};
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_EQ(data.size(), 3);  // Byte count + Slave ID + Run indicator
   EXPECT_EQ(data[0], 2);
@@ -118,7 +118,7 @@ TEST(RemainingFunctionCodes, MaskWriteRegister) {
   mask_req.SetMaskWriteRegisterData(0, 0xFF00, 0x0056);
   RtuResponse response = slave.Process(mask_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_EQ(data.size(), 6);  // Address (2) + AND mask (2) + OR mask (2)
 }
@@ -138,11 +138,11 @@ TEST(RemainingFunctionCodes, ReadWriteMultipleRegisters) {
 
   // Read/Write: Read from 10-11, Write to 0-1
   RtuRequest rw_req{{kSlaveId, FunctionCode::kReadWriteMultRegs}};
-  std::array<int16_t, 2> write_values{300, 400};
+  std::array<uint16_t, 2> write_values{300, 400};
   rw_req.SetReadWriteMultipleRegistersData(10, 2, 0, 2, write_values);
   RtuResponse response = slave.Process(rw_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   // Byte count, then the read values (100, 200)
   EXPECT_EQ(data, (std::vector<uint8_t>{0x04, 0x00, 0x64, 0x00, 0xC8}));
@@ -154,7 +154,7 @@ TEST(RemainingFunctionCodes, ReadFIFOQueue) {
   RtuSlave slave{kSlaveId};
 
   // Set up FIFO queue with proper data
-  std::vector<int16_t> fifo_data{0x1234, 0x5678, static_cast<int16_t>(0x9ABC), static_cast<int16_t>(0xDEF0)};
+  std::vector<uint16_t> fifo_data{0x1234, 0x5678, static_cast<uint16_t>(0x9ABC), static_cast<uint16_t>(0xDEF0)};
   slave.SetFIFOQueue(0, fifo_data);
 
   // Read FIFO queue
@@ -162,7 +162,7 @@ TEST(RemainingFunctionCodes, ReadFIFOQueue) {
   fifo_req.SetReadFIFOQueueData(0);
   RtuResponse response = slave.Process(fifo_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_GE(data.size(), 6);  // Byte count (2) + FIFO count (2) + at least 1 register (2)
 
@@ -196,7 +196,7 @@ TEST(RemainingFunctionCodes, ReadFileRecord) {
   write_data[0] = static_cast<uint8_t>(write_data.size() - 1);  // Set byte count
   write_req.SetRawData(write_data);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   // Now read the file record
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadFileRecord}};
@@ -212,7 +212,7 @@ TEST(RemainingFunctionCodes, ReadFileRecord) {
   read_req.SetRawData(read_data);
   RtuResponse response = slave.Process(read_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   // Response length, then per record: length, reference type, data
   EXPECT_EQ(data, (std::vector<uint8_t>{0x06, 0x05, 0x06, 0x12, 0x34, 0x56, 0x78}));
@@ -242,7 +242,7 @@ TEST(RemainingFunctionCodes, WriteFileRecord) {
   request.SetRawData(write_data);
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   // Response should echo back the request data
   auto data = response.GetData();
   EXPECT_EQ(data.size(), write_data.size());

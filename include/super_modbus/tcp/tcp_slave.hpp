@@ -15,6 +15,8 @@ static constexpr uint32_t kDefaultTcpFrameTimeoutMs = 1000;
 
 /**
  * @brief Modbus TCP Slave/Server: blocking wrapper around core::Server with a built-in register store.
+ *
+ * Answers requests addressed to its own unit id, and to 0 and 255, which over TCP mean "the device I am connected to".
  */
 class TcpSlave : public SlaveBase {
  public:
@@ -42,6 +44,13 @@ class TcpSlave : public SlaveBase {
    * @return true if a frame was processed, false if no frame available
    */
   bool Poll(ByteTransport &transport);
+
+  /** @brief Answer requests for every unit id. Useful when clients are configured with an id you do not control. */
+  void SetAcceptAnyUnitId(bool accept) noexcept { accept_any_unit_id_ = accept; }
+  [[nodiscard]] bool GetAcceptAnyUnitId() const noexcept { return accept_any_unit_id_; }
+
+ private:
+  bool accept_any_unit_id_{false};
 };
 
 }  // namespace supermb

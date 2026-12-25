@@ -118,7 +118,7 @@ TEST(RTUFrameEdgeCases, DecodeResponseMinimalFrame) {
   ASSERT_TRUE(decoded.has_value());
   EXPECT_EQ(decoded->GetSlaveId(), 0x01);
   EXPECT_EQ(decoded->GetFunctionCode(), FunctionCode::kReadExceptionStatus);
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
 }
 
 TEST(RTUFrameEdgeCases, DecodeResponseExceptionWithMinimalSize) {
@@ -229,7 +229,7 @@ TEST(RTUFrameEdgeCases, DecodeResponseEmptyData) {
 
   auto decoded = RtuFrame::DecodeResponse(frame);
   ASSERT_TRUE(decoded.has_value());
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_TRUE(decoded->GetData().empty());
 }
 

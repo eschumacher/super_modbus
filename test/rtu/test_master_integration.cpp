@@ -27,7 +27,7 @@ using supermb::RtuSlave;
 
 // Test constants
 namespace {
-constexpr uint32_t kTestTimeoutMs = 100;  // Timeout for test operations (100ms)
+constexpr uint32_t kTestTimeoutMs = 5;  // The simulator answers after the master gives up, so every call waits this
 }  // namespace
 
 // Helper class to simulate master-slave communication
@@ -91,23 +91,23 @@ TEST(MasterIntegration, ReadHoldingRegisters) {
   sim.SetupRegisters({0, 10});
 
   // Set values using master (this tests the full round-trip)
-  static constexpr int16_t kTestRegisterValue1 = 100;
+  static constexpr uint16_t kTestRegisterValue1 = 100;
   RtuRequest write_req1{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req1.SetWriteSingleRegisterData(0, kTestRegisterValue1);
   sim.SendRequestOnly(write_req1);
   sim.ProcessMasterRequest();
   auto write_resp1 = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_resp1.has_value());
-  EXPECT_EQ(write_resp1->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp1->GetExceptionCode(), ExceptionCode::kNone);
 
-  static constexpr int16_t kTestRegisterValue2 = 200;
+  static constexpr uint16_t kTestRegisterValue2 = 200;
   RtuRequest write_req2{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req2.SetWriteSingleRegisterData(1, kTestRegisterValue2);
   sim.SendRequestOnly(write_req2);
   sim.ProcessMasterRequest();
   auto write_resp2 = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_resp2.has_value());
-  EXPECT_EQ(write_resp2->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp2->GetExceptionCode(), ExceptionCode::kNone);
 
   // Master reads - need to simulate round-trip
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -120,7 +120,7 @@ TEST(MasterIntegration, ReadHoldingRegisters) {
   // Master receives
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   // Read register responses include byte_count (1 byte) + register data (2 registers * 2 bytes = 4 bytes)
   ASSERT_EQ(data.size(), 5);
@@ -143,7 +143,7 @@ TEST(MasterIntegration, ReadInputRegisters) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   // Read register responses include byte_count (1 byte) + register data (5 registers * 2 bytes = 10 bytes)
   EXPECT_EQ(response->GetData().size(), 11);  // 1 byte_count + 5 registers * 2 bytes
 }
@@ -155,7 +155,7 @@ TEST(MasterIntegration, WriteSingleRegister) {
   sim.SetupRegisters({0, 10});
 
   // Master writes - simulate round-trip
-  static constexpr int16_t kTestRegisterValue = 0x1234;
+  static constexpr uint16_t kTestRegisterValue = 0x1234;
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req.SetWriteSingleRegisterData(0, kTestRegisterValue);
   sim.SendRequestOnly(write_req);
@@ -163,7 +163,7 @@ TEST(MasterIntegration, WriteSingleRegister) {
 
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -203,7 +203,7 @@ TEST(MasterIntegration, ReadCoils) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   ASSERT_GE(data.size(), 2);
   EXPECT_TRUE((data[1] & 0x01) != 0);   // Coil 0
@@ -225,7 +225,7 @@ TEST(MasterIntegration, ReadDiscreteInputs) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   ASSERT_GE(data.size(), 2);
 }
@@ -244,7 +244,7 @@ TEST(MasterIntegration, WriteSingleCoil) {
 
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
@@ -266,14 +266,14 @@ TEST(MasterIntegration, WriteMultipleRegisters) {
 
   // Master writes multiple registers - simulate round-trip
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteMultRegs}};
-  std::array<int16_t, 4> values{100, 200, 300, 400};
+  std::array<uint16_t, 4> values{100, 200, 300, 400};
   write_req.SetWriteMultipleRegistersData(0, 4, values);
   (void)sim.GetMaster().SendRequest(write_req, kTestTimeoutMs);
   sim.ProcessMasterRequest();
 
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -307,7 +307,7 @@ TEST(MasterIntegration, WriteMultipleCoils) {
 
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
@@ -337,7 +337,7 @@ TEST(MasterIntegration, ReadExceptionStatus) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   ASSERT_GE(data.size(), 1);
   EXPECT_LE(data[0], 0xFF);
@@ -357,7 +357,7 @@ TEST(MasterIntegration, Diagnostics) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   // Should echo back the data
   EXPECT_GE(data.size(), 3);
@@ -375,7 +375,7 @@ TEST(MasterIntegration, GetComEventCounter) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   ASSERT_GE(data.size(), 3);
   EXPECT_LE(data[0], 0xFF);  // Status
@@ -393,7 +393,7 @@ TEST(MasterIntegration, GetComEventLog) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   EXPECT_GE(data.size(), 5);  // Status + event count + message count
 }
@@ -410,7 +410,7 @@ TEST(MasterIntegration, ReportSlaveID) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   auto data = response->GetData();
   ASSERT_EQ(data.size(), 3);  // Byte count + slave ID + run indicator
   EXPECT_EQ(data[0], 2);
@@ -439,7 +439,7 @@ TEST(MasterIntegration, MaskWriteRegister) {
 
   auto mask_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(mask_response.has_value());
-  EXPECT_EQ(mask_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(mask_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify result
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -473,14 +473,14 @@ TEST(MasterIntegration, ReadWriteMultipleRegisters) {
 
   // Read from 10-11, write to 0-1 - simulate round-trip
   RtuRequest rw_req{{kSlaveId, FunctionCode::kReadWriteMultRegs}};
-  std::array<int16_t, 2> write_values{300, 400};
+  std::array<uint16_t, 2> write_values{300, 400};
   rw_req.SetReadWriteMultipleRegistersData(10, 2, 0, 2, write_values);
   sim.SendRequestOnly(rw_req);
   sim.ProcessMasterRequest();
 
   auto rw_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(rw_response.has_value());
-  EXPECT_EQ(rw_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(rw_response->GetExceptionCode(), ExceptionCode::kNone);
   auto read_data = rw_response->GetData();
   ASSERT_EQ(read_data.size(), 5);
   EXPECT_EQ(read_data[0], 4);  // byte_count
@@ -509,7 +509,7 @@ TEST(MasterIntegration, ReadFIFOQueue) {
 
   // Set up FIFO queue with proper data
   RtuSlave &slave = sim.GetSlave();
-  std::vector<int16_t> fifo_data{0x1234, 0x5678, static_cast<int16_t>(0x9ABC), static_cast<int16_t>(0xDEF0)};
+  std::vector<uint16_t> fifo_data{0x1234, 0x5678, static_cast<uint16_t>(0x9ABC), static_cast<uint16_t>(0xDEF0)};
   slave.SetFIFOQueue(0, fifo_data);
 
   // Master reads FIFO queue - manually handle communication
@@ -519,24 +519,24 @@ TEST(MasterIntegration, ReadFIFOQueue) {
   sim.ProcessMasterRequest();
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Parse response manually
   auto data = response->GetData();
   ASSERT_GE(data.size(), 4);
   uint16_t fifo_count = MakeInt16(data[3], data[2]);
   ASSERT_EQ(fifo_count, fifo_data.size());
-  std::vector<int16_t> result;
+  std::vector<uint16_t> result;
   result.reserve(fifo_count);
   for (size_t i = 0; i < fifo_count; ++i) {
     size_t byte_idx = 4 + i * 2;
-    int16_t value = MakeInt16(data[byte_idx + 1], data[byte_idx]);
+    uint16_t value = MakeInt16(data[byte_idx + 1], data[byte_idx]);
     result.push_back(value);
   }
-  EXPECT_EQ(result[0], static_cast<int16_t>(0x1234));
-  EXPECT_EQ(result[1], static_cast<int16_t>(0x5678));
-  EXPECT_EQ(result[2], static_cast<int16_t>(0x9ABC));
-  EXPECT_EQ(result[3], static_cast<int16_t>(0xDEF0));
+  EXPECT_EQ(result[0], static_cast<uint16_t>(0x1234));
+  EXPECT_EQ(result[1], static_cast<uint16_t>(0x5678));
+  EXPECT_EQ(result[2], static_cast<uint16_t>(0x9ABC));
+  EXPECT_EQ(result[3], static_cast<uint16_t>(0xDEF0));
 }
 
 TEST(MasterIntegration, SendRequestWithResponse) {
@@ -555,7 +555,7 @@ TEST(MasterIntegration, SendRequestWithResponse) {
 
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(response->GetData().size(), 7);  // byte_count (1) + 3 registers * 2 bytes
 }
 
@@ -574,7 +574,8 @@ TEST(MasterIntegration, MasterErrorHandling_InvalidAddress) {
   auto response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(response.has_value());
   // Slave should return exception
-  EXPECT_NE(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_TRUE(response->IsException());
+  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kIllegalDataAddress);
 }
 
 TEST(MasterIntegration, MasterErrorHandling_WrongSlaveID) {
@@ -601,10 +602,12 @@ TEST(MasterIntegration, MasterErrorHandling_Timeout) {
 
   MemoryTransport transport;
   RtuMaster master{transport};
+  master.SetTimeout(kTestTimeoutMs);
 
   // Try to read with no data in transport (should timeout)
   auto registers = master.ReadHoldingRegisters(kSlaveId, 0, 5);
   EXPECT_FALSE(registers.has_value());
+  EXPECT_EQ(master.GetLastStatus(), supermb::core::Status::kTimeout);
 }
 
 TEST(MasterIntegration, MultipleSequentialOperations) {
@@ -633,7 +636,7 @@ TEST(MasterIntegration, MultipleSequentialOperations) {
   sim.ProcessMasterRequest();
   auto write_resp2 = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_resp2.has_value());
-  EXPECT_EQ(write_resp2->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp2->GetExceptionCode(), ExceptionCode::kNone);
 
   RtuRequest write_coil2{{kSlaveId, FunctionCode::kWriteSingleCoil}};
   write_coil2.SetWriteSingleCoilData(1, false);
@@ -674,10 +677,10 @@ TEST(MasterIntegration, LargeDataTransfer) {
 
   // Write many registers - manually handle round-trip
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> write_values;
+  std::vector<uint16_t> write_values;
   write_values.reserve(kRegisterCount);
   for (uint16_t i = 0; i < kRegisterCount; ++i) {
-    write_values.push_back(static_cast<int16_t>(i * 10));
+    write_values.push_back(static_cast<uint16_t>(i * 10));
   }
   write_req.SetWriteMultipleRegistersData(0, kRegisterCount, write_values);
 
@@ -686,7 +689,7 @@ TEST(MasterIntegration, LargeDataTransfer) {
   sim.ProcessMasterRequest();
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Read them all back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -699,7 +702,7 @@ TEST(MasterIntegration, LargeDataTransfer) {
   ASSERT_EQ(data.size(), 1 + kRegisterCount * 2);  // byte_count (1) + registers * 2
   EXPECT_EQ(data[0], kRegisterCount * 2);          // byte_count
   for (uint16_t i = 0; i < kRegisterCount; ++i) {
-    EXPECT_EQ(MakeInt16(data[1 + i * 2 + 1], data[1 + i * 2]), static_cast<int16_t>(i * 10));
+    EXPECT_EQ(MakeInt16(data[1 + i * 2 + 1], data[1 + i * 2]), static_cast<uint16_t>(i * 10));
   }
 }
 
@@ -738,7 +741,7 @@ TEST(MasterIntegration, ReadFileRecord) {
   sim.ProcessMasterRequest();
   auto read_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(read_response.has_value());
-  EXPECT_EQ(read_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Response length, then per record: length, reference type, data
   EXPECT_EQ(read_response->GetData(), (std::vector<uint8_t>{0x06, 0x05, 0x06, 0x12, 0x34, 0x56, 0x78}));
@@ -752,9 +755,9 @@ TEST(MasterIntegration, WriteFileRecord) {
   // Master writes file record - manually handle communication
   static constexpr uint16_t kTestFileRecordValue1 = 0xABCD;
   static constexpr uint16_t kTestFileRecordValue2 = 0xEF01;
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records;
-  std::vector<int16_t> record_data{static_cast<int16_t>(kTestFileRecordValue1),
-                                   static_cast<int16_t>(kTestFileRecordValue2)};
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records;
+  std::vector<uint16_t> record_data{static_cast<uint16_t>(kTestFileRecordValue1),
+                                    static_cast<uint16_t>(kTestFileRecordValue2)};
   file_records.emplace_back(1, 0, record_data);
 
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteFileRecord}};
@@ -763,7 +766,7 @@ TEST(MasterIntegration, WriteFileRecord) {
   sim.ProcessMasterRequest();
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading back through slave
   RtuSlave &slave = sim.GetSlave();
@@ -780,7 +783,7 @@ TEST(MasterIntegration, WriteFileRecord) {
   read_req.SetRawData(read_data);
   RtuResponse read_resp = slave.Process(read_req);
 
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = read_resp.GetData();
   // Response length, then per record: length, reference type, data
   EXPECT_EQ(data, (std::vector<uint8_t>{0x06, 0x05, 0x06, 0xAB, 0xCD, 0xEF, 0x01}));
@@ -804,7 +807,7 @@ TEST(MasterIntegration, CoilPacking) {
   sim.ProcessMasterRequest();
   auto write_response = sim.GetMaster().ReceiveResponse(kSlaveId, kTestTimeoutMs);
   ASSERT_TRUE(write_response.has_value());
-  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response->GetExceptionCode(), ExceptionCode::kNone);
 
   // Read them back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};

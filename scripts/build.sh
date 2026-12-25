@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
       echo "Usage: $0 [options]"
       echo ""
       echo "Options:"
-      echo "  --debug          Build in Debug mode (enables tests)"
+      echo "  --debug          Build in Debug mode, with tests"
       echo "  --no-examples    Don't build examples"
       echo "  --with-tests     Build and run tests"
       echo "  --jobs N, -j N   Number of parallel jobs (default: auto)"

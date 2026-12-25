@@ -100,9 +100,9 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     SCOPED_TRACE(chunk);
     typename TestFixture::Link link(chunk);
     auto &master = link.master;
-    std::vector<int16_t> values(100);
+    std::vector<uint16_t> values(100);
     for (size_t i = 0; i < values.size(); ++i) {
-      values[i] = static_cast<int16_t>(i * 331);
+      values[i] = static_cast<uint16_t>(i * 331);
     }
     const std::array<bool, 11> coils{true, false, true, true, false, false, false, true, true, false, true};
 
@@ -110,11 +110,11 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     EXPECT_EQ(master.ReadHoldingRegisters(1, 5, 100), values);
     EXPECT_TRUE(master.WriteMultipleCoils(1, 3, coils));
     EXPECT_EQ(master.ReadCoils(1, 3, 11), std::vector<bool>(coils.begin(), coils.end()));
-    EXPECT_TRUE(master.WriteSingleRegister(1, 0, -2));
+    EXPECT_TRUE(master.WriteSingleRegister(1, 0, 0xFFFE));
     EXPECT_TRUE(master.MaskWriteRegister(1, 0, 0x00FF, 0x1200));
-    EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 1), (std::vector<int16_t>{0x12FE}));
-    EXPECT_EQ(master.ReadWriteMultipleRegisters(1, 0, 2, 1, std::array<int16_t, 1>{77}),
-              (std::vector<int16_t>{0x12FE, 77}));
+    EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 1), (std::vector<uint16_t>{0x12FE}));
+    EXPECT_EQ(master.ReadWriteMultipleRegisters(1, 0, 2, 1, std::array<uint16_t, 1>{77}),
+              (std::vector<uint16_t>{0x12FE, 77}));
     EXPECT_EQ(master.ReadExceptionStatus(1), 0);
     EXPECT_EQ(master.Diagnostics(1, 0, std::array<uint8_t, 2>{0xA5, 0x37}), (std::vector<uint8_t>{0, 0, 0xA5, 0x37}));
     EXPECT_EQ(master.GetComEventCounter(1), std::make_pair(uint8_t{0}, uint16_t{10}));
@@ -122,8 +122,8 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     EXPECT_TRUE(master.GetComEventLog(1).has_value());
 
     link.slave.SetFIFOQueue(4, {10, 20, 30});
-    EXPECT_EQ(master.ReadFIFOQueue(1, 4), (std::vector<int16_t>{10, 20, 30}));
-    const std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> files{{4, 1, {1, 2}}, {3, 9, {3}}};
+    EXPECT_EQ(master.ReadFIFOQueue(1, 4), (std::vector<uint16_t>{10, 20, 30}));
+    const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> files{{4, 1, {1, 2}}, {3, 9, {3}}};
     EXPECT_TRUE(master.WriteFileRecord(1, files));
     const std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> wanted{{4, 1, 2}, {3, 9, 1}};
     EXPECT_EQ(master.ReadFileRecord(1, wanted), (FileRecordMap{{{4, 1}, {1, 2}}, {{3, 9}, {3}}}));
@@ -135,15 +135,15 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
   typename TestFixture::Link source(1000);
   source.master_port.on_starved = nullptr;
   Queue requests;
-  for (int16_t i = 0; i < 3; ++i) {
+  for (uint16_t i = 0; i < 3; ++i) {
     // Capture each request by letting it time out unanswered
     if constexpr (std::is_same_v<typename TypeParam::Master, TcpMaster>) {
       TcpRequest request{{static_cast<uint16_t>(i), 1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<int16_t>(i + 100));
+      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
       (void)source.master.SendRequest(request, 1);
     } else {
       RtuRequest request{{1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<int16_t>(i + 100));
+      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
       (void)source.master.SendRequest(request, 1);
     }
     EXPECT_EQ(source.master.GetLastStatus(), core::Status::kTimeout);
@@ -153,7 +153,7 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
   EXPECT_TRUE(source.slave.Poll(source.slave_port));
   EXPECT_TRUE(source.slave.Poll(source.slave_port));
   EXPECT_FALSE(source.slave.Poll(source.slave_port));
-  for (int16_t i = 0; i < 3; ++i) {
+  for (uint16_t i = 0; i < 3; ++i) {
     EXPECT_EQ(source.slave.GetHoldingRegister(static_cast<uint16_t>(i)), i + 100);
   }
 }
@@ -168,8 +168,29 @@ TYPED_TEST(FacadeIo, FailuresAreExplained) {
   EXPECT_EQ(link.master.GetLastStatus(), core::Status::kInvalidArgument);
   EXPECT_EQ(link.master.GetLastException(), ExceptionCode::kNone);
 
+  link.master.SetTimeout(20);
   EXPECT_FALSE(link.master.ReadHoldingRegisters(9, 0, 1).has_value());  // nobody there
   EXPECT_EQ(link.master.GetLastStatus(), core::Status::kTimeout);
+}
+
+TYPED_TEST(FacadeIo, UnitZero) {
+  typename TestFixture::Link link(1000);
+  link.master.SetTimeout(20);
+  if constexpr (std::is_same_v<typename TypeParam::Master, TcpMaster>) {
+    // The device at the other end of the connection: answered like any other request
+    EXPECT_TRUE(link.master.WriteSingleRegister(0, 3, 0x1234));
+    EXPECT_EQ(link.master.ReadHoldingRegisters(0, 3, 1), std::vector<uint16_t>{0x1234});
+    EXPECT_EQ(link.master.ReadHoldingRegisters(255, 3, 1), std::vector<uint16_t>{0x1234});
+    EXPECT_FALSE(link.master.ReadHoldingRegisters(2, 3, 1).has_value());
+    link.slave.SetAcceptAnyUnitId(true);
+    EXPECT_EQ(link.master.ReadHoldingRegisters(2, 3, 1), std::vector<uint16_t>{0x1234});
+  } else {
+    // A broadcast: carried out by the slave, answered by nobody
+    EXPECT_TRUE(link.master.WriteSingleRegister(0, 3, 0x1234));
+    EXPECT_TRUE(link.slave.Poll(link.slave_port));
+    EXPECT_TRUE(link.to_master.empty());
+    EXPECT_EQ(link.slave.GetHoldingRegister(3), 0x1234);
+  }
 }
 
 TEST(FacadeIoRtu, AcknowledgeExceptionIsNotSuccess) {
@@ -210,7 +231,7 @@ TEST(FacadeSlave, WholeAddressSpace) {
 TEST(FacadeIoUdp, TcpMasterWorksOverDatagrams) {
   const int server = ::socket(AF_INET, SOCK_DGRAM, 0);
   ASSERT_GE(server, 0);
-  struct sockaddr_in address {};
+  sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   socklen_t length = sizeof(address);
@@ -224,7 +245,7 @@ TEST(FacadeIoUdp, TcpMasterWorksOverDatagrams) {
     for (int i = 0; i < 2; ++i) {
       uint8_t request[512];
       uint8_t reply[core::MbapFraming::kMaxAduSize];
-      struct sockaddr_in client {};
+      sockaddr_in client{};
       socklen_t client_length = sizeof(client);
       const ssize_t n =
           ::recvfrom(server, request, sizeof(request), 0, reinterpret_cast<struct sockaddr *>(&client), &client_length);
@@ -236,7 +257,7 @@ TEST(FacadeIoUdp, TcpMasterWorksOverDatagrams) {
 
   UdpClientTransport transport("127.0.0.1", ntohs(address.sin_port));
   TcpMaster master(transport);
-  const std::vector<int16_t> values(100, 321);
+  const std::vector<uint16_t> values(100, 321);
   EXPECT_TRUE(master.WriteMultipleRegisters(1, 0, values));
   EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 100), values);
   device.join();

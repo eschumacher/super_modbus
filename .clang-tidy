@@ -13,8 +13,13 @@ Checks: >
   readability-*,
   -modernize-use-trailing-return-type,
 
-# Turn all the warnings from the checks above into errors.
-WarningsAsErrors: false
+# The checks above are advice, and most of what they report is style. These find defects, and fail the run (and CI):
+WarningsAsErrors: >
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  performance-*,
+  -performance-enum-size,
 
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,          value: lower_case }

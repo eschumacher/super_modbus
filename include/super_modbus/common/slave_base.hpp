@@ -32,11 +32,11 @@ class SlaveBase {
   void AddDiscreteInputs(AddressSpan span) { bank_.DiscreteInputs().AddAddressSpan(span); }
 
   // Application access to the values. Setters return false, and getters nothing, for addresses that were not added.
-  bool SetHoldingRegister(uint16_t address, int16_t value) { return bank_.HoldingRegisters().Set(address, value); }
-  bool SetInputRegister(uint16_t address, int16_t value) { return bank_.InputRegisters().Set(address, value); }
+  bool SetHoldingRegister(uint16_t address, uint16_t value) { return bank_.HoldingRegisters().Set(address, value); }
+  bool SetInputRegister(uint16_t address, uint16_t value) { return bank_.InputRegisters().Set(address, value); }
   bool SetCoil(uint16_t address, bool value) { return bank_.Coils().Set(address, value); }
   bool SetDiscreteInput(uint16_t address, bool value) { return bank_.DiscreteInputs().Set(address, value); }
-  [[nodiscard]] std::optional<int16_t> GetHoldingRegister(uint16_t address) {
+  [[nodiscard]] std::optional<uint16_t> GetHoldingRegister(uint16_t address) {
     return bank_.HoldingRegisters()[address];
   }
   [[nodiscard]] std::optional<bool> GetCoil(uint16_t address) { return bank_.Coils()[address]; }
@@ -59,7 +59,7 @@ class SlaveBase {
    * @param fifo_address FIFO address
    * @param queue_data Queue data (vector of register values; at most 31 can be read over Modbus)
    */
-  void SetFIFOQueue(uint16_t fifo_address, const std::vector<int16_t> &queue_data) {
+  void SetFIFOQueue(uint16_t fifo_address, const std::vector<uint16_t> &queue_data) {
     bank_.SetFifo(fifo_address, queue_data);
   }
 

@@ -26,14 +26,14 @@ class RegisterBank : public core::DataModel {
 
   void SetServerId(uint8_t server_id) noexcept { server_id_ = server_id; }
 
-  AddressMap<int16_t> &HoldingRegisters() { return holding_registers_; }
-  AddressMap<int16_t> &InputRegisters() { return input_registers_; }
+  AddressMap<uint16_t> &HoldingRegisters() { return holding_registers_; }
+  AddressMap<uint16_t> &InputRegisters() { return input_registers_; }
   AddressMap<bool> &Coils() { return coils_; }
   AddressMap<bool> &DiscreteInputs() { return discrete_inputs_; }
 
   void AddFloatRange(uint16_t start_register, uint16_t register_count);
   bool SetFloat(size_t float_index, float value);
-  void SetFifo(uint16_t address, std::vector<int16_t> values) { fifos_[address] = std::move(values); }
+  void SetFifo(uint16_t address, std::vector<uint16_t> values) { fifos_[address] = std::move(values); }
 
   // core::DataModel
   ExceptionCode ReadCoils(uint16_t address, core::MutableBitView out) override;
@@ -52,12 +52,12 @@ class RegisterBank : public core::DataModel {
  private:
   uint8_t server_id_;
   WordOrder word_order_;
-  AddressMap<int16_t> holding_registers_{};
-  AddressMap<int16_t> input_registers_{};
+  AddressMap<uint16_t> holding_registers_{};
+  AddressMap<uint16_t> input_registers_{};
   AddressMap<bool> coils_{};
   AddressMap<bool> discrete_inputs_{};
-  std::unordered_map<uint16_t, std::vector<int16_t>> fifos_{};
-  std::unordered_map<uint32_t, std::vector<int16_t>> file_records_{};  // key: file << 16 | record
+  std::unordered_map<uint16_t, std::vector<uint16_t>> fifos_{};
+  std::unordered_map<uint32_t, std::vector<uint16_t>> file_records_{};  // key: file << 16 | record
 
   // Registers holding 32-bit floats, kept as register values so any alignment reads back correctly
   uint16_t float_start_{0};

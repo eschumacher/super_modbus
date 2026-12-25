@@ -25,13 +25,13 @@ struct PairU16Hasher {
 };
 
 /** @brief (file_number, record_number) -> record data */
-using FileRecordMap = std::unordered_map<std::pair<uint16_t, uint16_t>, std::vector<int16_t>, PairU16Hasher>;
+using FileRecordMap = std::unordered_map<std::pair<uint16_t, uint16_t>, std::vector<uint16_t>, PairU16Hasher>;
 
 /**
  * @brief The Modbus operations offered by RtuMaster, TcpMaster and AsciiMaster, identical on every transport.
  *
- * Calls block until a response arrives or one second passes. When one fails, GetLastStatus() says why. For non-blocking
- * use, see core::ClientSession.
+ * Calls block until a response arrives or the timeout passes (one second unless changed with SetTimeout()). When one
+ * fails, GetLastStatus() says why. For non-blocking use, see core::ClientSession.
  */
 class MasterBase {
  public:
@@ -40,6 +40,19 @@ class MasterBase {
   /** @brief The device's exception code if GetLastStatus() is kException, otherwise ExceptionCode::kNone. */
   [[nodiscard]] ExceptionCode GetLastException() const noexcept { return last_exception_; }
 
+  /** @brief How long each request waits for its response, in milliseconds. 0 waits forever. Default: 1000. */
+  void SetTimeout(uint32_t timeout_ms) noexcept { timeout_ms_ = timeout_ms; }
+  [[nodiscard]] uint32_t GetTimeout() const noexcept { return timeout_ms_; }
+
+  /**
+   * @brief How many more times to send a request that got no (or a garbled) response. Default: 0.
+   *
+   * Writes are repeated too. That is safe for all the operations here, which set values rather than change them
+   * relative to their current state, but the device may execute a write twice if only its response was lost.
+   */
+  void SetRetries(unsigned retries) noexcept { retries_ = retries; }
+  [[nodiscard]] unsigned GetRetries() const noexcept { return retries_; }
+
   /**
    * @brief Read holding registers from a slave
    * @param unit_id Target slave (unit) ID
@@ -47,8 +60,8 @@ class MasterBase {
    * @param count Number of registers to read
    * @return Vector of register values, or empty if error
    */
-  [[nodiscard]] std::optional<std::vector<int16_t>> ReadHoldingRegisters(uint8_t unit_id, uint16_t start_address,
-                                                                         uint16_t count);
+  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadHoldingRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                          uint16_t count);
 
   /**
    * @brief Read 32-bit floats from holding registers (Enron-style; two registers per float).
@@ -76,8 +89,8 @@ class MasterBase {
    * @param count Number of registers to read
    * @return Vector of register values, or empty if error
    */
-  [[nodiscard]] std::optional<std::vector<int16_t>> ReadInputRegisters(uint8_t unit_id, uint16_t start_address,
-                                                                       uint16_t count);
+  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadInputRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                        uint16_t count);
 
   /**
    * @brief Write a single holding register
@@ -86,7 +99,7 @@ class MasterBase {
    * @param value Register value to write
    * @return true on success, false on error
    */
-  [[nodiscard]] bool WriteSingleRegister(uint8_t unit_id, uint16_t address, int16_t value);
+  [[nodiscard]] bool WriteSingleRegister(uint8_t unit_id, uint16_t address, uint16_t value);
 
   /**
    * @brief Read coils from a slave
@@ -123,7 +136,7 @@ class MasterBase {
    * @param values Register values to write
    * @return true on success, false on error
    */
-  [[nodiscard]] bool WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const int16_t> values);
+  [[nodiscard]] bool WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const uint16_t> values);
 
   /**
    * @brief Write multiple coils
@@ -191,10 +204,10 @@ class MasterBase {
    * @param write_values Values to write
    * @return Read register values, or empty if error
    */
-  [[nodiscard]] std::optional<std::vector<int16_t>> ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
-                                                                               uint16_t read_count,
-                                                                               uint16_t write_start,
-                                                                               std::span<const int16_t> write_values);
+  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
+                                                                                uint16_t read_count,
+                                                                                uint16_t write_start,
+                                                                                std::span<const uint16_t> write_values);
 
   /**
    * @brief Read FIFO queue (FC 24)
@@ -202,7 +215,7 @@ class MasterBase {
    * @param fifo_address FIFO address
    * @return FIFO data, or empty if error
    */
-  [[nodiscard]] std::optional<std::vector<int16_t>> ReadFIFOQueue(uint8_t unit_id, uint16_t fifo_address);
+  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadFIFOQueue(uint8_t unit_id, uint16_t fifo_address);
 
   /**
    * @brief Read file record (FC 20)
@@ -220,11 +233,9 @@ class MasterBase {
    * @return true on success, false on error
    */
   [[nodiscard]] bool WriteFileRecord(
-      uint8_t unit_id, std::span<const std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records);
+      uint8_t unit_id, std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records);
 
  protected:
-  static constexpr uint32_t kDefaultTimeoutMs = 1000;
-
   MasterBase(ByteTransport &transport, const WireFormatOptions &options)
       : transport_(transport),
         options_(options) {}
@@ -238,8 +249,9 @@ class MasterBase {
    * @brief Send a request PDU and wait for the matching response, recording the outcome for GetLastStatus().
    * @param response Set to the response PDU on kOk and kException; valid until the next request
    */
-  core::Status Transact(uint8_t unit_id, core::ByteView request, core::ByteView &response,
-                        uint32_t timeout_ms = kDefaultTimeoutMs);
+  core::Status Transact(uint8_t unit_id, core::ByteView request, core::ByteView &response);
+  /** @brief The same, with a timeout other than GetTimeout(). */
+  core::Status Transact(uint8_t unit_id, core::ByteView request, core::ByteView &response, uint32_t timeout_ms);
 
   /** @brief Set what GetLastStatus() and GetLastException() report. */
   void RecordOutcome(core::Status status, ExceptionCode exception) noexcept {
@@ -257,13 +269,15 @@ class MasterBase {
  private:
   /** @brief Record the result of interpreting a response. @return true if it was kOk */
   bool Finish(core::Status status);
-  std::optional<std::vector<int16_t>> ReadRegisters(FunctionCode function_code, uint8_t unit_id, uint16_t start_address,
-                                                    uint16_t count);
+  std::optional<std::vector<uint16_t>> ReadRegisters(FunctionCode function_code, uint8_t unit_id,
+                                                     uint16_t start_address, uint16_t count);
   std::optional<std::vector<bool>> ReadBits(FunctionCode function_code, uint8_t unit_id, uint16_t start_address,
                                             uint16_t count);
   bool Write(uint8_t unit_id, core::ByteView request);
   bool IsInFloatRange(uint16_t start_address, size_t register_count) const;
 
+  uint32_t timeout_ms_{1000};
+  unsigned retries_{0};
   core::Status last_status_{core::Status::kOk};
   ExceptionCode last_exception_{ExceptionCode::kNone};
 };

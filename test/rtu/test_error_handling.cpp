@@ -174,7 +174,7 @@ TEST(ErrorHandling, MaximumCount) {
   request.SetAddressSpan({0, kMaxRegisters});
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   // Read register responses include byte_count (1 byte) + register data (kMaxRegisters * 2 bytes)
   EXPECT_EQ(response.GetData().size(), 1 + kMaxRegisters * 2);
 }
@@ -215,7 +215,7 @@ TEST(ErrorHandling, FrameWithInvalidSlaveIDInResponse) {
 
   // Create response with wrong slave ID
   RtuResponse response{kWrongSlaveId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   auto frame = RtuFrame::EncodeResponse(response);
 
   // Try to decode and verify slave ID mismatch

@@ -112,7 +112,7 @@ ExceptionCode RegisterBank::ReadFifo(uint16_t address, core::MutableRegisterView
   }
   count = static_cast<uint16_t>(fifo->second.size());
   for (size_t i = 0; i < count; ++i) {
-    out.Set(i, static_cast<uint16_t>(fifo->second[i]));
+    out.Set(i, fifo->second[i]);
   }
   return ExceptionCode::kNone;
 }
@@ -123,15 +123,15 @@ ExceptionCode RegisterBank::ReadFileRecord(uint16_t file, uint16_t record, core:
     return ExceptionCode::kIllegalDataAddress;
   }
   for (size_t i = 0; i < out.size(); ++i) {
-    out.Set(i, static_cast<uint16_t>(entry->second[i]));
+    out.Set(i, entry->second[i]);
   }
   return ExceptionCode::kNone;
 }
 
 ExceptionCode RegisterBank::WriteFileRecord(uint16_t file, uint16_t record, core::RegisterView values) {
-  std::vector<int16_t> data(values.size());
+  std::vector<uint16_t> data(values.size());
   for (size_t i = 0; i < data.size(); ++i) {
-    data[i] = static_cast<int16_t>(values[i]);
+    data[i] = values[i];
   }
   file_records_[FileKey(file, record)] = std::move(data);
   return ExceptionCode::kNone;

@@ -50,10 +50,6 @@ cleanup() {
         wait "$SOCAT_PID" 2>/dev/null || true
     fi
 
-    # Clean up any remaining processes (but be more careful)
-    pkill -f "^.*test_master_comprehensive.*" 2>/dev/null || true
-    pkill -f "socat.*pty.*pty" 2>/dev/null || true
-
     echo -e "${GREEN}Cleanup complete${NC}\n"
 }
 

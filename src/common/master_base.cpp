@@ -14,15 +14,10 @@ namespace {
 
 using PduBuffer = std::array<uint8_t, core::kMaxPduSize>;
 
-/** @brief Registers are int16_t in this API and uint16_t in the core; the two may alias. */
-core::Span<const uint16_t> AsUnsigned(std::span<const int16_t> values) {
-  return {reinterpret_cast<const uint16_t *>(values.data()), values.size()};
-}
-
-std::vector<int16_t> ToVector(const core::RegisterView &registers) {
-  std::vector<int16_t> values(registers.size());
+std::vector<uint16_t> ToVector(const core::RegisterView &registers) {
+  std::vector<uint16_t> values(registers.size());
   for (size_t i = 0; i < values.size(); ++i) {
-    values[i] = static_cast<int16_t>(registers[i]);
+    values[i] = registers[i];
   }
   return values;
 }
@@ -37,13 +32,25 @@ core::ByteView Pdu(const PduBuffer &buffer, size_t size) {
 
 }  // namespace
 
+core::Status MasterBase::Transact(uint8_t unit_id, core::ByteView request, core::ByteView &response) {
+  return Transact(unit_id, request, response, timeout_ms_);
+}
+
 core::Status MasterBase::Transact(uint8_t unit_id, core::ByteView request, core::ByteView &response,
                                   uint32_t timeout_ms) {
   last_exception_ = ExceptionCode::kNone;
-  // Builders return size 0 for arguments the protocol does not allow
-  last_status_ = request.empty() ? core::Status::kInvalidArgument
-                                 : Exchange(unit_id, request, response, last_exception_, timeout_ms);
-  return last_status_;
+  if (request.empty()) {  // builders return size 0 for arguments the protocol does not allow
+    last_status_ = core::Status::kInvalidArgument;
+    return last_status_;
+  }
+  for (unsigned attempt = 0;; ++attempt) {
+    last_status_ = Exchange(unit_id, request, response, last_exception_, timeout_ms);
+    // Only failures that a repeat can cure: an exception is the device's answer, and a failed transport stays failed
+    const bool lost = last_status_ == core::Status::kTimeout || last_status_ == core::Status::kFramingError;
+    if (!lost || attempt >= retries_) {
+      return last_status_;
+    }
+  }
 }
 
 bool MasterBase::Finish(core::Status status) {
@@ -51,8 +58,8 @@ bool MasterBase::Finish(core::Status status) {
   return status == core::Status::kOk;
 }
 
-std::optional<std::vector<int16_t>> MasterBase::ReadRegisters(FunctionCode function_code, uint8_t unit_id,
-                                                              uint16_t start_address, uint16_t count) {
+std::optional<std::vector<uint16_t>> MasterBase::ReadRegisters(FunctionCode function_code, uint8_t unit_id,
+                                                               uint16_t start_address, uint16_t count) {
   PduBuffer request;
   const size_t size = core::BuildReadRequest(function_code, start_address, count, options_.byte_order, request);
   core::ByteView response;
@@ -89,13 +96,13 @@ bool MasterBase::Write(uint8_t unit_id, core::ByteView request) {
   return response.empty() || Finish(core::ParseWriteEcho(response, request));  // broadcasts are not answered
 }
 
-std::optional<std::vector<int16_t>> MasterBase::ReadHoldingRegisters(uint8_t unit_id, uint16_t start_address,
-                                                                     uint16_t count) {
+std::optional<std::vector<uint16_t>> MasterBase::ReadHoldingRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                      uint16_t count) {
   return ReadRegisters(FunctionCode::kReadHR, unit_id, start_address, count);
 }
 
-std::optional<std::vector<int16_t>> MasterBase::ReadInputRegisters(uint8_t unit_id, uint16_t start_address,
-                                                                   uint16_t count) {
+std::optional<std::vector<uint16_t>> MasterBase::ReadInputRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                    uint16_t count) {
   return ReadRegisters(FunctionCode::kReadIR, unit_id, start_address, count);
 }
 
@@ -131,8 +138,8 @@ std::optional<std::vector<float>> MasterBase::ReadFloats(uint8_t unit_id, uint16
   std::vector<float> values(num_floats);
   for (size_t i = 0; i < num_floats; ++i) {
     uint8_t bytes[4];
-    EncodeU16(static_cast<uint16_t>((*registers)[2 * i]), ByteOrder::BigEndian, bytes);
-    EncodeU16(static_cast<uint16_t>((*registers)[2 * i + 1]), ByteOrder::BigEndian, bytes + 2);
+    EncodeU16((*registers)[2 * i], ByteOrder::BigEndian, bytes);
+    EncodeU16((*registers)[2 * i + 1], ByteOrder::BigEndian, bytes + 2);
     values[i] = DecodeFloat(bytes, ByteOrder::BigEndian, options_.word_order);
   }
   return values;
@@ -145,21 +152,20 @@ bool MasterBase::WriteFloats(uint8_t unit_id, uint16_t start_address, std::span<
   if (!IsInFloatRange(start_address, values.size() * 2)) {
     return Finish(core::Status::kInvalidArgument);
   }
-  std::vector<int16_t> registers;
+  std::vector<uint16_t> registers;
   registers.reserve(values.size() * 2);
   for (float value : values) {
     uint8_t bytes[4];
     EncodeFloat(value, ByteOrder::BigEndian, options_.word_order, bytes);
-    registers.push_back(static_cast<int16_t>(DecodeU16(bytes[0], bytes[1], ByteOrder::BigEndian)));
-    registers.push_back(static_cast<int16_t>(DecodeU16(bytes[2], bytes[3], ByteOrder::BigEndian)));
+    registers.push_back(DecodeU16(bytes[0], bytes[1], ByteOrder::BigEndian));
+    registers.push_back(DecodeU16(bytes[2], bytes[3], ByteOrder::BigEndian));
   }
   return WriteMultipleRegisters(unit_id, start_address, registers);
 }
 
-bool MasterBase::WriteSingleRegister(uint8_t unit_id, uint16_t address, int16_t value) {
+bool MasterBase::WriteSingleRegister(uint8_t unit_id, uint16_t address, uint16_t value) {
   PduBuffer pdu;
-  return Write(unit_id, Pdu(pdu, core::BuildWriteSingleRegister(address, static_cast<uint16_t>(value),
-                                                                options_.byte_order, pdu)));
+  return Write(unit_id, Pdu(pdu, core::BuildWriteSingleRegister(address, value, options_.byte_order, pdu)));
 }
 
 bool MasterBase::WriteSingleCoil(uint8_t unit_id, uint16_t address, bool value) {
@@ -167,10 +173,9 @@ bool MasterBase::WriteSingleCoil(uint8_t unit_id, uint16_t address, bool value) 
   return Write(unit_id, Pdu(pdu, core::BuildWriteSingleCoil(address, value, options_.byte_order, pdu)));
 }
 
-bool MasterBase::WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const int16_t> values) {
+bool MasterBase::WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const uint16_t> values) {
   PduBuffer pdu;
-  return Write(unit_id, Pdu(pdu, core::BuildWriteMultipleRegisters(start_address, AsUnsigned(values),
-                                                                   options_.byte_order, pdu)));
+  return Write(unit_id, Pdu(pdu, core::BuildWriteMultipleRegisters(start_address, values, options_.byte_order, pdu)));
 }
 
 bool MasterBase::WriteMultipleCoils(uint8_t unit_id, uint16_t start_address, std::span<const bool> values) {
@@ -199,7 +204,11 @@ std::optional<std::vector<uint8_t>> MasterBase::Diagnostics(uint8_t unit_id, uin
   PduBuffer request;
   const size_t size = core::BuildDiagnostics(sub_function_code, data, options_.byte_order, request);
   core::ByteView response;
-  if (Transact(unit_id, Pdu(request, size), response) != core::Status::kOk) {
+  // The response repeats the sub-function; what follows depends on it
+  if (Transact(unit_id, Pdu(request, size), response) != core::Status::kOk ||
+      !Finish(response.size() >= 3 && response[1] == request[1] && response[2] == request[2]
+                  ? core::Status::kOk
+                  : core::Status::kMalformedResponse)) {
     return {};
   }
   return ToVector(response.Skip(1));
@@ -223,8 +232,10 @@ std::optional<std::vector<uint8_t>> MasterBase::GetComEventLog(uint8_t unit_id) 
   const size_t size = core::BuildSimpleRequest(FunctionCode::kGetComEventLog, request);
   core::ByteView response;
   core::ByteView data;
+  constexpr size_t kHeaderSize = 6;  // status, event count, message count
   if (Transact(unit_id, Pdu(request, size), response) != core::Status::kOk ||
-      !Finish(core::ParseCounted(response, data))) {
+      !Finish(core::ParseCounted(response, data)) ||
+      !Finish(data.size() >= kHeaderSize ? core::Status::kOk : core::Status::kMalformedResponse)) {
     return {};
   }
   return ToVector(data);
@@ -242,12 +253,12 @@ std::optional<std::vector<uint8_t>> MasterBase::ReportSlaveID(uint8_t unit_id) {
   return ToVector(data);
 }
 
-std::optional<std::vector<int16_t>> MasterBase::ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
-                                                                           uint16_t read_count, uint16_t write_start,
-                                                                           std::span<const int16_t> write_values) {
+std::optional<std::vector<uint16_t>> MasterBase::ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
+                                                                            uint16_t read_count, uint16_t write_start,
+                                                                            std::span<const uint16_t> write_values) {
   PduBuffer request;
-  const size_t size = core::BuildReadWriteRegisters(read_start, read_count, write_start, AsUnsigned(write_values),
-                                                    options_.byte_order, request);
+  const size_t size =
+      core::BuildReadWriteRegisters(read_start, read_count, write_start, write_values, options_.byte_order, request);
   core::ByteView response;
   core::RegisterView registers;
   if (Transact(unit_id, Pdu(request, size), response) != core::Status::kOk ||
@@ -257,7 +268,7 @@ std::optional<std::vector<int16_t>> MasterBase::ReadWriteMultipleRegisters(uint8
   return ToVector(registers);
 }
 
-std::optional<std::vector<int16_t>> MasterBase::ReadFIFOQueue(uint8_t unit_id, uint16_t fifo_address) {
+std::optional<std::vector<uint16_t>> MasterBase::ReadFIFOQueue(uint8_t unit_id, uint16_t fifo_address) {
   PduBuffer request;
   const size_t size = core::BuildReadFifo(fifo_address, options_.byte_order, request);
   core::ByteView response;
@@ -292,15 +303,18 @@ std::optional<FileRecordMap> MasterBase::ReadFileRecord(
     }
     result[{record.file, record.record}] = ToVector(registers);
   }
+  if (!Finish(data.empty() ? core::Status::kOk : core::Status::kMalformedResponse)) {
+    return {};  // more than was asked for
+  }
   return result;
 }
 
 bool MasterBase::WriteFileRecord(uint8_t unit_id,
-                                 std::span<const std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records) {
+                                 std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
   PduBuffer request;
   size_t size = 0;
   for (const auto &[file, record, values] : file_records) {
-    size = core::AppendWriteFileRecord(file, record, AsUnsigned(values), options_.byte_order, request, size);
+    size = core::AppendWriteFileRecord(file, record, values, options_.byte_order, request, size);
     if (size == 0) {
       break;
     }

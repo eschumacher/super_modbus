@@ -46,7 +46,7 @@ class UdpClientTransport : public ByteTransport {
 #ifdef __linux__
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd_ >= 0) {
-      struct sockaddr_in peer {};
+      sockaddr_in peer{};
       peer.sin_family = AF_INET;
       peer.sin_port = htons(port);
       // Connecting restricts the socket to datagrams from this peer

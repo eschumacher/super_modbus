@@ -42,10 +42,6 @@ cleanup() {
         wait "$SOCAT_PID" 2>/dev/null || true
     fi
 
-    # Clean up any remaining processes
-    pkill -f "example_virtual_port_test.*slave" 2>/dev/null || true
-    pkill -f "socat.*pty" 2>/dev/null || true
-
     echo -e "${GREEN}Cleanup complete${NC}\n"
 }
 

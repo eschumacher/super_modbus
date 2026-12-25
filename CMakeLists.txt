@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15.0)
-project(super-modbus VERSION 0.1.0 LANGUAGES C CXX)
+project(super-modbus VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,18 @@ endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+
+# Strict warnings for this project's own code only: third-party code (GoogleTest) is not ours to keep warning-free
+option(SUPER_MODBUS_WARNINGS_AS_ERRORS "Build the library, tests and examples with warnings as errors" OFF)
+function(super_modbus_warnings target)
+    if (SUPER_MODBUS_WARNINGS_AS_ERRORS)
+        if (MSVC)
+            target_compile_options(${target} PRIVATE /W4 /WX)
+        else()
+            target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+    endif()
+endfunction()
 
 ###############################
 # super-modbus-core
@@ -35,7 +47,6 @@ target_include_directories(${PROJECT_NAME}-core
 ###############################
 add_library(${PROJECT_NAME}-lib
     STATIC
-    src/super_modbus.cpp
     src/common/master_base.cpp
     src/common/modbus_request.cpp
     src/common/register_bank.cpp
@@ -59,6 +70,7 @@ target_include_directories(${PROJECT_NAME}-lib
     include/super_modbus/
     src/
 )
+super_modbus_warnings(${PROJECT_NAME}-lib)
 
 ###################################
 # Install targets
@@ -98,18 +110,6 @@ install(FILES
 )
 
 ###################################
-# super-modbus executable
-###################################
-if (SUPER_MODBUS_TOP_LEVEL)
-    add_executable(${PROJECT_NAME} main.cpp)
-
-    target_link_libraries(${PROJECT_NAME}
-        PRIVATE
-        ${PROJECT_NAME}-lib
-    )
-endif()
-
-###################################
 # Examples
 ###################################
 option(BUILD_EXAMPLES "Build example programs" ${SUPER_MODBUS_TOP_LEVEL})
@@ -118,32 +118,34 @@ if (BUILD_EXAMPLES)
     add_executable(example_core examples/example_core.cpp)
     target_link_libraries(example_core PRIVATE ${PROJECT_NAME}-core)
     set_target_properties(example_core PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+    super_modbus_warnings(example_core)
 
-    add_executable(example_master examples/example_master.cpp)
-    target_link_libraries(example_master PRIVATE ${PROJECT_NAME}-lib)
-
-    add_executable(example_slave examples/example_slave.cpp)
-    target_link_libraries(example_slave PRIVATE ${PROJECT_NAME}-lib)
+    # The same core in the shape it takes on a microcontroller: interrupts, a tick counter and a main loop
+    add_executable(example_bare_metal examples/example_bare_metal.cpp)
+    target_link_libraries(example_bare_metal PRIVATE ${PROJECT_NAME}-core)
+    set_target_properties(example_bare_metal PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+    super_modbus_warnings(example_bare_metal)
 
     add_executable(example_loopback examples/example_master_slave_loopback.cpp)
     target_link_libraries(example_loopback PRIVATE ${PROJECT_NAME}-lib)
+    super_modbus_warnings(example_loopback)
 
-    add_executable(testable_slave examples/testable_slave.cpp)
-    target_link_libraries(testable_slave PRIVATE ${PROJECT_NAME}-lib)
+    # The rest use POSIX sockets or serial ports (see examples/*_transport.hpp)
+    # The transports in examples/ are written for Linux (sockets, termios), so the programs that use them are too
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(example_tcp_server examples/example_tcp_server.cpp)
+        target_link_libraries(example_tcp_server PRIVATE ${PROJECT_NAME}-core)
+        set_target_properties(example_tcp_server PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+        super_modbus_warnings(example_tcp_server)
 
-    add_executable(testable_tcp_slave examples/testable_tcp_slave.cpp)
-    target_link_libraries(testable_tcp_slave PRIVATE ${PROJECT_NAME}-lib)
-    target_include_directories(testable_tcp_slave PRIVATE examples/)
-
-    add_executable(example_virtual_port_test examples/example_virtual_port_test.cpp)
-    target_link_libraries(example_virtual_port_test PRIVATE ${PROJECT_NAME}-lib)
-    target_include_directories(example_virtual_port_test PRIVATE examples/)
-
-    add_executable(test_master_comprehensive examples/test_master_comprehensive.cpp)
-    target_link_libraries(test_master_comprehensive PRIVATE ${PROJECT_NAME}-lib)
-    target_include_directories(test_master_comprehensive PRIVATE examples/)
-
-    # Note: serial_transport.hpp is a header-only implementation for use in examples
+        foreach (example example_master example_slave testable_slave testable_tcp_slave example_virtual_port_test
+                         test_master_comprehensive)
+            add_executable(${example} examples/${example}.cpp)
+            target_link_libraries(${example} PRIVATE ${PROJECT_NAME}-lib)
+            target_include_directories(${example} PRIVATE examples/)
+            super_modbus_warnings(${example})
+        endforeach()
+    endif()
 endif()
 
 ###################################
@@ -152,18 +154,23 @@ endif()
 option(BUILD_TESTS "Build tests" ${SUPER_MODBUS_TOP_LEVEL})
 option(COVERAGE "Enable coverage reporting" OFF)
 if (BUILD_TESTS)
-    if (NOT CMAKE_BUILD_TYPE STREQUAL Debug)
-        message(WARNING "Must set CMAKE_BUILD_TYPE to Debug in order to build tests! Tests will not be built.")
-    else()
-        enable_testing()
-        add_subdirectory(test)
+    # In every build type: optimised builds are where undefined behaviour shows, and where the library is used
+    enable_testing()
+    add_subdirectory(test)
 
-        # Only add coverage flags when coverage is explicitly enabled
-        if (COVERAGE)
-            target_compile_options(${PROJECT_NAME}-lib PRIVATE --coverage -O0)
-            target_link_libraries(${PROJECT_NAME}-lib PRIVATE --coverage)
-        endif()
+    # Only add coverage flags when coverage is explicitly enabled
+    if (COVERAGE)
+        target_compile_options(${PROJECT_NAME}-lib PRIVATE --coverage -O0)
+        target_link_libraries(${PROJECT_NAME}-lib PRIVATE --coverage)
     endif()
+endif()
+
+###################################
+# Fuzzing
+###################################
+option(BUILD_FUZZERS "Build the libFuzzer targets in fuzz/ (needs Clang)" OFF)
+if (BUILD_FUZZERS)
+    add_subdirectory(fuzz)
 endif()
 
 ###############################

@@ -10,26 +10,21 @@ namespace supermb {
 
 /**
  * @brief Function code and data (or exception) of a response: everything that does not depend on the transport.
- *
- * For historical reasons GetExceptionCode() returns kAcknowledge on success, which is also the value of the genuine
- * Modbus exception 05. Use IsException() to tell them apart.
  */
 class ModbusResponse {
  public:
   [[nodiscard]] FunctionCode GetFunctionCode() const noexcept { return function_code_; }
+  /** @brief The device's exception code, or ExceptionCode::kNone if the request succeeded. */
   [[nodiscard]] ExceptionCode GetExceptionCode() const noexcept { return exception_code_; }
   [[nodiscard]] bool IsException() const noexcept { return is_exception_; }
+  // A copy on purpose: responses are often temporaries, and a reference into one would dangle
+  // cppcheck-suppress returnByReference
   [[nodiscard]] std::vector<uint8_t> GetData() const { return data_; }
 
-  /** @brief Set the outcome; here kAcknowledge means success. See SetException() for exception 05. */
-  void SetExceptionCode(const ExceptionCode &exception_code) noexcept {
+  /** @brief Make this an exception response, or with ExceptionCode::kNone a normal one (the default). */
+  void SetExceptionCode(ExceptionCode exception_code) noexcept {
     exception_code_ = exception_code;
-    is_exception_ = exception_code != ExceptionCode::kNone && exception_code != ExceptionCode::kAcknowledge;
-  }
-  /** @brief Make this an exception response, whatever the code. */
-  void SetException(ExceptionCode exception_code) noexcept {
-    exception_code_ = exception_code;
-    is_exception_ = true;
+    is_exception_ = exception_code != ExceptionCode::kNone;
   }
 
   void SetData(const std::vector<uint8_t> &data) { data_ = data; }
@@ -53,9 +48,9 @@ class ModbusResponse {
   explicit ModbusResponse(std::span<const uint8_t> pdu)
       : function_code_(static_cast<FunctionCode>(pdu[0] & kFunctionCodeMask)) {
     if ((pdu[0] & kExceptionFunctionCodeMask) != 0) {
-      SetException(pdu.size() > 1 ? static_cast<ExceptionCode>(pdu[1]) : ExceptionCode::kNone);
+      exception_code_ = pdu.size() > 1 ? static_cast<ExceptionCode>(pdu[1]) : ExceptionCode::kNone;
+      is_exception_ = true;
     } else {
-      SetExceptionCode(ExceptionCode::kAcknowledge);
       data_.assign(pdu.begin() + 1, pdu.end());
     }
   }

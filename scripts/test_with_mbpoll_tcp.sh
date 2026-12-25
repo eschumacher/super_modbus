@@ -31,8 +31,6 @@ cleanup() {
         wait "$SLAVE_PID" 2>/dev/null || true
     fi
 
-    pkill -f "testable_tcp_slave" 2>/dev/null || true
-
     echo -e "${GREEN}Cleanup complete${NC}\n"
 }
 
@@ -174,9 +172,15 @@ test_function_codes() {
         "$MBPOLL_BASE -r 1 -t 0 -o 2 1 0 1" \
         "Written"
 
-    run_test "FC 17: Report Slave ID" \
-        "$MBPOLL_BASE -u" \
-        "Slave"
+    # Over TCP, unit ids 0 and 255 address the device at the other end of the connection.
+    # (mbpoll can only send FC 17, Report Slave ID, in RTU mode, so it is not tested here.)
+    run_test "Unit id 255 is answered" \
+        "${MBPOLL_BASE/-a $UNIT_ID/-a 255} -r 0 -c 1" \
+        "\[0\]:"
+
+    run_test "Unit id 0 is answered" \
+        "${MBPOLL_BASE/-a $UNIT_ID/-a 0} -r 0 -c 1" \
+        "\[0\]:"
 
     run_test "FC 3: Read registers 0-5 (verify all writes)" \
         "$MBPOLL_BASE -r 0 -c 6" \

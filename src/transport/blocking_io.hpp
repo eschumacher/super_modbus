@@ -74,14 +74,14 @@ bool ReadFrame(typename Framing::Decoder &decoder, ByteReader &transport, uint32
 /** @brief Read one request, execute it and send any reply. @return true if a request was executed */
 template <typename Framing>
 bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, ByteTransport &transport,
-                uint32_t timeout_ms) {
+                uint32_t timeout_ms, bool accept_any_unit = false) {
   typename Framing::Decoder decoder(core::Direction::kRequest, server.GetByteOrder());
   if (!ReadFrame<Framing>(decoder, transport, timeout_ms)) {
     return false;
   }
   std::array<uint8_t, Framing::kMaxAduSize> reply{};
   size_t size = 0;
-  switch (core::ServeAdu<Framing>(server, model, unit_id, decoder.Frame(), reply, size)) {
+  switch (core::ServeAdu<Framing>(server, model, unit_id, decoder.Frame(), reply, size, accept_any_unit)) {
     case core::ServeResult::kIgnored:
       return false;
     case core::ServeResult::kNoReply:

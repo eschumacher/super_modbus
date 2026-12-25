@@ -93,7 +93,7 @@ TEST(Broadcast, MasterWriteMultipleRegisters_Broadcast) {
   BroadcastSimulator sim{kSlaveId};
   sim.SetupRegisters({0, 10});
 
-  std::vector<int16_t> values{100, 200, 300};
+  std::vector<uint16_t> values{100, 200, 300};
   bool result = sim.GetMaster().WriteMultipleRegisters(kBroadcastId, 0, values);
 
   EXPECT_TRUE(result);
@@ -173,10 +173,10 @@ TEST(Broadcast, SlaveAcceptsBroadcastWrite_NoResponse) {
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
   auto data = read_resp.GetData();
   ASSERT_GE(data.size(), 3);
-  int16_t value = MakeInt16(data[2], data[1]);
+  uint16_t value = MakeInt16(data[2], data[1]);
   EXPECT_EQ(value, 0x5678);
 }
 
@@ -234,12 +234,12 @@ TEST(Broadcast, MultipleSlavesReceiveBroadcast) {
   RtuRequest read_req1{{kSlaveId1, FunctionCode::kReadHR}};
   read_req1.SetAddressSpan({0, 1});
   RtuResponse resp1 = slave1.Process(read_req1);
-  EXPECT_EQ(resp1.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(resp1.GetExceptionCode(), ExceptionCode::kNone);
 
   RtuRequest read_req2{{kSlaveId2, FunctionCode::kReadHR}};
   read_req2.SetAddressSpan({0, 1});
   RtuResponse resp2 = slave2.Process(read_req2);
-  EXPECT_EQ(resp2.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(resp2.GetExceptionCode(), ExceptionCode::kNone);
 }
 
 TEST(Broadcast, IsBroadcastableWrite_HelperFunction) {

@@ -413,18 +413,31 @@ class Server {
 
 /** @brief What became of a frame offered to a server. */
 enum class ServeResult : uint8_t {
-  kIgnored, /**< Addressed to another unit, or a broadcast that is not a write */
-  kNoReply, /**< Broadcast write: executed, nothing to send */
+  kIgnored, /**< Addressed to another unit, or a serial broadcast that is not a write */
+  kNoReply, /**< Serial broadcast write: executed, nothing to send */
   kReply    /**< Executed, and a reply was written */
 };
 
-/** @brief Address-filter one frame, execute it, and encode the reply into `out` (at least Framing::kMaxAduSize). */
+/** @brief Unit id that, like 0, addresses "the device at the other end of this connection" over TCP and UDP. */
+constexpr uint8_t kMbapDirectUnitId = 0xFF;
+
+/**
+ * @brief Address-filter one frame, execute it, and encode the reply into `out` (at least Framing::kMaxAduSize).
+ *
+ * On serial lines, unit 0 is a broadcast: writes are executed and nothing is answered. Over TCP and UDP there is no
+ * broadcast, and units 0 and 255 mean this device, whatever its own id.
+ *
+ * @param accept_any_unit Answer every unit id (TCP and UDP only), as devices with a single data model commonly do
+ */
 template <typename Framing>
 ServeResult ServeAdu(Server &server, DataModel &model, uint8_t unit_id, const Adu &request, ByteSpan out,
-                     size_t &reply_size) {
+                     size_t &reply_size, bool accept_any_unit = false) {
   reply_size = 0;
-  const bool broadcast = request.unit_id == 0;
-  if (broadcast ? !IsBroadcastableWrite(static_cast<FunctionCode>(request.pdu[0])) : request.unit_id != unit_id) {
+  const bool direct = Framing::kHasTransactionId;
+  const bool broadcast = !direct && request.unit_id == 0;
+  const bool addressed = request.unit_id == unit_id ||
+                         (direct && (accept_any_unit || request.unit_id == 0 || request.unit_id == kMbapDirectUnitId));
+  if (broadcast ? !IsBroadcastableWrite(static_cast<FunctionCode>(request.pdu[0])) : !addressed) {
     return ServeResult::kIgnored;
   }
   const ByteSpan pdu = out.Skip(Framing::kPduOffset);
@@ -457,7 +470,11 @@ class ServerSession {
       : model_(model),
         server_(order),
         decoder_(Direction::kRequest, order),
-        unit_id_(unit_id) {}
+        unit_id_(unit_id),
+        accept_any_unit_(false) {}
+
+  /** @brief TCP and UDP only: answer requests for every unit id, not just this one, 0 and 255. */
+  void SetAcceptAnyUnitId(bool accept) { accept_any_unit_ = accept; }
 
   /**
    * @brief Consume received bytes up to and including the next request that needs a reply.
@@ -468,7 +485,7 @@ class ServerSession {
   size_t Process(ByteView &in, ByteSpan out) {
     size_t reply_size = 0;
     while (reply_size == 0 && decoder_.Next(in)) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size);
+      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_);
     }
     return reply_size;
   }
@@ -477,7 +494,7 @@ class ServerSession {
   size_t NotifyIdle(ByteSpan out) {
     size_t reply_size = 0;
     while (reply_size == 0 && decoder_.NotifyIdle()) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size);
+      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_);
     }
     return reply_size;
   }
@@ -491,6 +508,7 @@ class ServerSession {
   Server server_;
   typename Framing::Decoder decoder_;
   uint8_t unit_id_;
+  bool accept_any_unit_;
 };
 
 }  // namespace core

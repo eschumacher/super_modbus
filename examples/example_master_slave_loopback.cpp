@@ -85,7 +85,7 @@ int main() {
 
   // Example 2: Master writes multiple registers
   std::cout << "\nExample 2: Write multiple registers\n";
-  std::vector<int16_t> values{100, 200, 300, 400, 500};
+  std::vector<uint16_t> values{100, 200, 300, 400, 500};
   std::cout << "  Master writing " << values.size() << " registers...\n";
   success = master.WriteMultipleRegisters(1, 0, values);
   simulate_communication();
@@ -151,7 +151,7 @@ int main() {
   // Example 7: Broadcast write
   std::cout << "\nExample 7: Broadcast write (slave ID 0)\n";
   std::cout << "  Master broadcasting write to all slaves...\n";
-  success = master.WriteSingleRegister(0, 0, static_cast<int16_t>(0xABCD));  // Broadcast (no response)
+  success = master.WriteSingleRegister(0, 0, static_cast<uint16_t>(0xABCD));  // Broadcast (no response)
   if (success) {
     std::cout << "  Broadcast successful (no response expected)\n";
   }
@@ -176,7 +176,7 @@ int main() {
   // Example 10: Read FIFO queue
   std::cout << "\nExample 10: Read FIFO queue\n";
   // Set up FIFO queue in slave
-  std::vector<int16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
+  std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
   std::cout << "  Slave FIFO queue configured with " << fifo_data.size() << " entries\n";
 

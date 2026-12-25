@@ -6,7 +6,6 @@ namespace supermb {
 
 enum class ExceptionCode : uint8_t {
   kNone = 0x00, /**< No exception: the request succeeded */
-  kInvalidExceptionCode = kNone,
   kIllegalFunction = 0x01,
   kIllegalDataAddress = 0x02,
   kIllegalDataValue = 0x03,

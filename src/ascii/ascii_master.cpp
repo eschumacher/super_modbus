@@ -20,9 +20,7 @@ std::optional<RtuResponse> AsciiMaster::SendRequest(const RtuRequest &request, u
     return {};
   }
   if (response.empty()) {  // broadcast: sent, and nobody answers
-    RtuResponse sent(request.GetSlaveId(), request.GetFunctionCode());
-    sent.SetExceptionCode(ExceptionCode::kAcknowledge);
-    return sent;
+    return RtuResponse(request.GetSlaveId(), request.GetFunctionCode());
   }
   return RtuResponse(request.GetSlaveId(), std::span<const uint8_t>(response.data(), response.size()));
 }

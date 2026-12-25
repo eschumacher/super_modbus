@@ -31,20 +31,20 @@ TEST(EdgeCases, SingleRegisterReadWrite) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req.SetWriteSingleRegisterData(0, 0x1234);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   // Read single register
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
   // Read register responses include byte_count (1 byte) + register data (1 register * 2 bytes = 2 bytes)
   EXPECT_EQ(read_resp.GetData().size(), 3);
 
   // Skip byte_count byte, then read register value (high byte first, then low byte in Modbus RTU)
   auto data = read_resp.GetData();
-  int16_t value = MakeInt16(data[2], data[1]);
-  EXPECT_EQ(value, static_cast<int16_t>(0x1234));
+  uint16_t value = MakeInt16(data[2], data[1]);
+  EXPECT_EQ(value, static_cast<uint16_t>(0x1234));
 }
 
 TEST(EdgeCases, SingleCoilReadWrite) {
@@ -57,13 +57,13 @@ TEST(EdgeCases, SingleCoilReadWrite) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleCoil}};
   write_req.SetWriteSingleCoilData(0, true);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   // Read single coil
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_resp.GetData();
   ASSERT_GE(data.size(), 2);
@@ -87,7 +87,7 @@ TEST(EdgeCases, MaximumCoilsInOneByte) {
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
   read_req.SetAddressSpan({0, 8});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_resp.GetData();
   ASSERT_GE(data.size(), 2);
@@ -104,7 +104,7 @@ TEST(EdgeCases, NineCoilsSpanTwoBytes) {
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
   read_req.SetAddressSpan({0, 9});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_resp.GetData();
   ASSERT_GE(data.size(), 2);
@@ -119,25 +119,27 @@ TEST(EdgeCases, NegativeRegisterValue) {
 
   // Write negative value
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleReg}};
-  write_req.SetWriteSingleRegisterData(0, -1234);
+  // Registers are 16 unsigned bits on the wire; a signed value travels as its two's complement
+  write_req.SetWriteSingleRegisterData(0, static_cast<uint16_t>(int16_t{-1234}));
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   // Read it back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   // Skip byte_count byte, then read register value (high byte first, then low byte in Modbus RTU)
   auto data = read_resp.GetData();
   int16_t value = MakeInt16(data[2], data[1]);
   EXPECT_EQ(value, -1234);
+  EXPECT_EQ(slave.GetHoldingRegister(0), 0xFB2E);
 }
 
 TEST(EdgeCases, MaximumRegisterValue) {
   static constexpr uint8_t kSlaveId{1};
-  static constexpr int16_t kMaxValue = 32767;
+  static constexpr uint16_t kMaxValue = 32767;
 
   RtuSlave slave{kSlaveId};
   slave.AddHoldingRegisters({0, 10});
@@ -145,20 +147,20 @@ TEST(EdgeCases, MaximumRegisterValue) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req.SetWriteSingleRegisterData(0, kMaxValue);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
   // Skip byte_count byte, then read register value (high byte first, then low byte in Modbus RTU)
   auto data = read_resp.GetData();
-  int16_t value = MakeInt16(data[2], data[1]);
+  uint16_t value = MakeInt16(data[2], data[1]);
   EXPECT_EQ(value, kMaxValue);
 }
 
 TEST(EdgeCases, MinimumRegisterValue) {
   static constexpr uint8_t kSlaveId{1};
-  static constexpr int16_t kMinValue = -32768;
+  static constexpr uint16_t kMinValue = -32768;
 
   RtuSlave slave{kSlaveId};
   slave.AddHoldingRegisters({0, 10});
@@ -166,14 +168,14 @@ TEST(EdgeCases, MinimumRegisterValue) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleReg}};
   write_req.SetWriteSingleRegisterData(0, kMinValue);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_resp = slave.Process(read_req);
   // Skip byte_count byte, then read register value (high byte first, then low byte in Modbus RTU)
   auto data = read_resp.GetData();
-  int16_t value = MakeInt16(data[2], data[1]);
+  uint16_t value = MakeInt16(data[2], data[1]);
   EXPECT_EQ(value, kMinValue);
 }
 
@@ -188,13 +190,13 @@ TEST(EdgeCases, NonContiguousAddressSpans) {
   RtuRequest read_req1{{kSlaveId, FunctionCode::kReadHR}};
   read_req1.SetAddressSpan({0, 5});
   RtuResponse resp1 = slave.Process(read_req1);
-  EXPECT_EQ(resp1.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(resp1.GetExceptionCode(), ExceptionCode::kNone);
 
   // Read from second span
   RtuRequest read_req2{{kSlaveId, FunctionCode::kReadHR}};
   read_req2.SetAddressSpan({10, 5});
   RtuResponse resp2 = slave.Process(read_req2);
-  EXPECT_EQ(resp2.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(resp2.GetExceptionCode(), ExceptionCode::kNone);
 
   // Try to read across the gap - should fail
   RtuRequest read_req3{{kSlaveId, FunctionCode::kReadHR}};
@@ -214,7 +216,7 @@ TEST(EdgeCases, OverlappingAddressSpans) {
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({5, 5});
   RtuResponse resp = slave.Process(read_req);
-  EXPECT_EQ(resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(resp.GetExceptionCode(), ExceptionCode::kNone);
 }
 
 TEST(EdgeCases, EmptyFrame) {

@@ -37,7 +37,7 @@ TEST(RtuRequestEdgeCases, GetAddressSpanValid) {
 
 TEST(RtuRequestEdgeCases, SetWriteMultipleRegistersMismatchedCount) {
   RtuRequest request{{1, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> values{100, 200, 300};
+  std::vector<uint16_t> values{100, 200, 300};
 
   // Try to set with count=5 but only 3 values
   EXPECT_FALSE(request.SetWriteMultipleRegistersData(0, 5, values));
@@ -45,7 +45,7 @@ TEST(RtuRequestEdgeCases, SetWriteMultipleRegistersMismatchedCount) {
 
 TEST(RtuRequestEdgeCases, SetWriteMultipleRegistersMatchingCount) {
   RtuRequest request{{1, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> values{100, 200, 300};
+  std::vector<uint16_t> values{100, 200, 300};
 
   EXPECT_TRUE(request.SetWriteMultipleRegistersData(0, 3, values));
   auto data = request.GetData();
@@ -99,15 +99,15 @@ TEST(RtuRequestEdgeCases, SetReadFileRecordMultiple) {
 
 TEST(RtuRequestEdgeCases, SetWriteFileRecordEmpty) {
   RtuRequest request{{1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> records;
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> records;
 
   EXPECT_FALSE(request.SetWriteFileRecordData(records));
 }
 
 TEST(RtuRequestEdgeCases, SetWriteFileRecordValid) {
   RtuRequest request{{1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> records;
-  std::vector<int16_t> data{100, 200, 300};
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> records;
+  std::vector<uint16_t> data{100, 200, 300};
   records.emplace_back(1, 0, data);
 
   EXPECT_TRUE(request.SetWriteFileRecordData(records));
@@ -117,9 +117,9 @@ TEST(RtuRequestEdgeCases, SetWriteFileRecordValid) {
 
 TEST(RtuRequestEdgeCases, SetWriteFileRecordMultiple) {
   RtuRequest request{{1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> records;
-  std::vector<int16_t> data1{100, 200};
-  std::vector<int16_t> data2{300, 400, 500};
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> records;
+  std::vector<uint16_t> data1{100, 200};
+  std::vector<uint16_t> data2{300, 400, 500};
   records.emplace_back(1, 0, data1);
   records.emplace_back(2, 5, data2);
 
@@ -182,7 +182,7 @@ TEST(RtuRequestEdgeCases, SetMaskWriteRegisterData) {
 
 TEST(RtuRequestEdgeCases, SetReadWriteMultipleRegistersData) {
   RtuRequest request{{1, FunctionCode::kReadWriteMultRegs}};
-  std::vector<int16_t> write_values{100, 200, 300};
+  std::vector<uint16_t> write_values{100, 200, 300};
 
   EXPECT_TRUE(request.SetReadWriteMultipleRegistersData(0, 5, 10, 3, write_values));
 
@@ -192,7 +192,7 @@ TEST(RtuRequestEdgeCases, SetReadWriteMultipleRegistersData) {
 
 TEST(RtuRequestEdgeCases, SetReadWriteMultipleRegistersMismatchedCount) {
   RtuRequest request{{1, FunctionCode::kReadWriteMultRegs}};
-  std::vector<int16_t> write_values{100, 200};
+  std::vector<uint16_t> write_values{100, 200};
 
   // Try to set with write_count=3 but only 2 values
   EXPECT_FALSE(request.SetReadWriteMultipleRegistersData(0, 5, 10, 3, write_values));

@@ -75,7 +75,7 @@ int main(int argc, const char *argv[]) {
   slave.AddCoils({0, 100});
   slave.AddDiscreteInputs({0, 50});
 
-  std::vector<int16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
+  std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
 
   // Initial register values for testing
@@ -99,7 +99,7 @@ int main(int argc, const char *argv[]) {
   uint32_t total_requests = 0;
 
   while (g_running) {
-    struct timeval timeout {};
+    timeval timeout{};
     timeout.tv_sec = 1;
     timeout.tv_usec = 0;
     fd_set fds;

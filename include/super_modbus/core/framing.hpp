@@ -112,7 +112,7 @@ struct RtuFraming {
     /** @brief Bytes that can be read next without running past the end of the current frame. */
     size_t BytesWanted() const { return wanted_; }
     /** @brief Whether the stream is unrecoverable. Never true for RTU, which can always resynchronise. */
-    bool Failed() const { return false; }
+    static bool Failed() { return false; }
 
     void Reset() {
       size_ = 0;
@@ -244,8 +244,8 @@ struct AsciiFraming {
     }
 
     Adu Frame() const { return Adu(buffer_[0], 0, ByteView(buffer_ + 1, digits_ / 2 - 2)); }
-    size_t BytesWanted() const { return 1; }
-    bool Failed() const { return false; }
+    static size_t BytesWanted() { return 1; }
+    static bool Failed() { return false; }
 
     void Reset() {
       state_ = State::kIdle;

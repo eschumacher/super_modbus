@@ -32,7 +32,7 @@ TEST(TCPSlave, ProcessReadHoldingRegisters) {
   request.SetAddressSpan({0, 5});
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(response.GetTransactionId(), 1);
   EXPECT_EQ(response.GetUnitId(), kUnitId);
 }
@@ -46,7 +46,7 @@ TEST(TCPSlave, ProcessWriteSingleRegister) {
   request.SetWriteSingleRegisterData(5, 1234);
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(response.GetData().size(), 4);  // Address (2) + Value (2)
 }
 
@@ -59,7 +59,7 @@ TEST(TCPSlave, ProcessReadCoils) {
   request.SetAddressSpan({0, 8});
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_GT(response.GetData().size(), 0);
 }
 
@@ -72,7 +72,7 @@ TEST(TCPSlave, ProcessWriteSingleCoil) {
   request.SetWriteSingleCoilData(5, true);
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(response.GetData().size(), 4);  // Address (2) + Value (2)
 }
 
@@ -119,55 +119,50 @@ TEST(TCPSlave, ProcessIncomingFrameWrongUnitId) {
   EXPECT_FALSE(processed);  // Should not process request for wrong unit ID
 }
 
-// Broadcast (unit ID 0): write operations are accepted and processed, but no response is sent
-TEST(TCPSlave, ProcessIncomingFrame_BroadcastWrite_AcceptedNoResponse) {
+// Over TCP there is no broadcast: unit 0 means the device at the other end of the connection, and it answers
+TEST(TCPSlave, ProcessIncomingFrame_UnitZeroWrite_Answered) {
   static constexpr uint8_t kSlaveId{1};
-  static constexpr uint8_t kBroadcastUnitId{0};
   MemoryTransport transport;
   TcpSlave slave{kSlaveId};
   slave.AddHoldingRegisters({0, 10});
 
-  TcpRequest request{{1, kBroadcastUnitId, FunctionCode::kWriteSingleReg}};
+  TcpRequest request{{1, 0, FunctionCode::kWriteSingleReg}};
   request.SetWriteSingleRegisterData(0, 0x1234);
 
   auto frame = TcpFrame::EncodeRequest(request);
   transport.SetReadData(frame);
   transport.ResetReadPosition();
 
-  bool processed = slave.ProcessIncomingFrame(transport, 100);
-  EXPECT_TRUE(processed);
+  EXPECT_TRUE(slave.ProcessIncomingFrame(transport, 100));
+  EXPECT_EQ(slave.GetHoldingRegister(0), 0x1234);
 
-  // Broadcast: no response sent (Modbus spec)
   auto written = transport.GetWrittenData();
-  EXPECT_TRUE(written.empty());
-
-  // Verify register was written by reading via normal request
-  TcpRequest read_req{{2, kSlaveId, FunctionCode::kReadHR}};
-  read_req.SetAddressSpan({0, 1});
-  TcpResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
-  ASSERT_GE(read_resp.GetData().size(), 3);  // byte_count + 2 bytes
-  EXPECT_EQ(read_resp.GetData()[1], 0x12);
-  EXPECT_EQ(read_resp.GetData()[2], 0x34);
+  auto response = TcpFrame::DecodeResponse(std::span<const uint8_t>(written.data(), written.size()));
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->GetUnitId(), 0);  // the id the client used
+  EXPECT_EQ(response->GetTransactionId(), 1);
+  EXPECT_FALSE(response->IsException());
 }
 
-// Broadcast (unit ID 0): read operations are rejected
-TEST(TCPSlave, ProcessIncomingFrame_BroadcastRead_Rejected) {
+TEST(TCPSlave, ProcessIncomingFrame_UnitZeroRead_Answered) {
   static constexpr uint8_t kSlaveId{1};
-  static constexpr uint8_t kBroadcastUnitId{0};
   MemoryTransport transport;
   TcpSlave slave{kSlaveId};
   slave.AddHoldingRegisters({0, 10});
+  slave.SetHoldingRegister(0, 0x1234);
 
-  TcpRequest request{{1, kBroadcastUnitId, FunctionCode::kReadHR}};
-  request.SetAddressSpan({0, 5});
+  TcpRequest request{{1, 0, FunctionCode::kReadHR}};
+  request.SetAddressSpan({0, 1});
 
   auto frame = TcpFrame::EncodeRequest(request);
   transport.SetReadData(frame);
   transport.ResetReadPosition();
 
-  bool processed = slave.ProcessIncomingFrame(transport, 100);
-  EXPECT_FALSE(processed);
+  EXPECT_TRUE(slave.ProcessIncomingFrame(transport, 100));
+  auto written = transport.GetWrittenData();
+  auto response = TcpFrame::DecodeResponse(std::span<const uint8_t>(written.data(), written.size()));
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->GetData(), (std::vector<uint8_t>{0x02, 0x12, 0x34}));
 }
 
 TEST(TCPSlave, Poll) {
@@ -213,7 +208,7 @@ TEST(TCPSlave, ProcessReadExceptionStatus) {
   TcpRequest request{{1, kUnitId, FunctionCode::kReadExceptionStatus}};
   TcpResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(response.GetData().size(), 1);  // Exception status byte
 }
 
@@ -224,7 +219,7 @@ TEST(TCPSlave, ProcessReportSlaveID) {
   TcpRequest request{{1, kUnitId, FunctionCode::kReportSlaveID}};
   TcpResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   ASSERT_EQ(response.GetData().size(), 3);  // Byte count + slave ID + run indicator
   EXPECT_EQ(response.GetData()[0], 2);
   EXPECT_EQ(response.GetData()[1], kUnitId);

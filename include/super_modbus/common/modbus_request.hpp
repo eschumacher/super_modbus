@@ -27,17 +27,17 @@ class ModbusRequest {
   [[nodiscard]] std::vector<uint8_t> ToPdu() const;
 
   bool SetAddressSpan(AddressSpan address_span);
-  bool SetWriteSingleRegisterData(uint16_t register_address, int16_t register_value);
+  bool SetWriteSingleRegisterData(uint16_t register_address, uint16_t register_value);
   bool SetWriteSingleCoilData(uint16_t coil_address, bool coil_value);
-  bool SetWriteMultipleRegistersData(uint16_t start_address, uint16_t count, std::span<const int16_t> values);
+  bool SetWriteMultipleRegistersData(uint16_t start_address, uint16_t count, std::span<const uint16_t> values);
   bool SetWriteMultipleCoilsData(uint16_t start_address, uint16_t count, std::span<const bool> values);
   bool SetDiagnosticsData(uint16_t sub_function_code, std::span<const uint8_t> data);
   bool SetMaskWriteRegisterData(uint16_t address, uint16_t and_mask, uint16_t or_mask);
   bool SetReadWriteMultipleRegistersData(uint16_t read_start, uint16_t read_count, uint16_t write_start,
-                                         uint16_t write_count, std::span<const int16_t> write_values);
+                                         uint16_t write_count, std::span<const uint16_t> write_values);
   bool SetReadFIFOQueueData(uint16_t fifo_address);
   bool SetReadFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records);
-  bool SetWriteFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records);
+  bool SetWriteFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records);
   void SetRawData(const std::vector<uint8_t> &data) { data_ = data; }
   void SetRawData(std::span<const uint8_t> data) { data_.assign(data.begin(), data.end()); }
 

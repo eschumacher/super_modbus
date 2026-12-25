@@ -9,12 +9,16 @@ FetchContent_Declare(
 # Recommended by GoogleTest docs to support Windows environments
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
+# GoogleTest's headers are not ours to fix: include them as system headers so that our warning flags skip them
+foreach (gtest_target gtest gtest_main)
+    get_target_property(gtest_includes ${gtest_target} INTERFACE_INCLUDE_DIRECTORIES)
+    set_target_properties(${gtest_target} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${gtest_includes}")
+endforeach()
 
 add_executable(run_tests
     test_gtest.cpp
     ascii/test_ascii_frame.cpp
     ascii/test_ascii_integration.cpp
-    ascii/test_ascii_master_coverage.cpp
     rtu/test_rtu_slave.cpp
     rtu/test_rtu_master.cpp
     rtu/test_new_function_codes.cpp
@@ -23,24 +27,21 @@ add_executable(run_tests
     rtu/test_edge_cases.cpp
     rtu/test_integration.cpp
     rtu/test_master_integration.cpp
-    rtu/test_master_errors.cpp
     rtu/test_broadcast.cpp
     rtu/test_fifo_queue.cpp
     rtu/test_event_log.cpp
     rtu/test_rtu_frame_edge_cases.cpp
     rtu/test_rtu_request_edge_cases.cpp
-    rtu/test_rtu_master_coverage.cpp
-    rtu/test_rtu_slave_coverage.cpp
     tcp/test_tcp_frame.cpp
     tcp/test_tcp_master.cpp
     tcp/test_tcp_slave.cpp
     tcp/test_tcp_frame_edge_cases.cpp
     tcp/test_tcp_request_edge_cases.cpp
-    tcp/test_tcp_master_coverage.cpp
-    tcp/test_tcp_slave_coverage.cpp
     common/test_byte_helpers.cpp
     common/test_common_utilities.cpp
     common/test_crc16.cpp
+    common/test_master.cpp
+    common/test_slave.cpp
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_client.cpp
@@ -48,6 +49,7 @@ add_executable(run_tests
     transport/test_memory_transport.cpp
 )
 target_include_directories(run_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)
+super_modbus_warnings(run_tests)
 
 # Fails to build if the core stops being usable on small targets: C++11, no exceptions, no RTTI, no warnings
 add_library(core_portability_check OBJECT core/portability_check.cpp)

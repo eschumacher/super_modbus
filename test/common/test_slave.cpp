@@ -293,7 +293,7 @@ TYPED_TEST(Slave, WritesChangeTheData) {
 
   this->Execute({0x0F, 0x00, 0x13, 0x00, 0x0A, 0x02, 0xCD, 0x01});
   const std::vector<bool> expected{true, false, true, true, false, false, true, true, true, false};
-  for (uint16_t i = 0; i < expected.size(); ++i) {
+  for (size_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ(slave.GetCoil(static_cast<uint16_t>(0x13 + i)), expected[i]) << i;
   }
   EXPECT_EQ(slave.GetCoil(0x12), true);  // the neighbours are untouched

@@ -1,7 +1,14 @@
 ---
+# Not checked, because the rule does not fit this code:
+#   magic numbers, identifier length         protocol code is full of offsets and sizes from the specification
+#   C arrays, pointer arithmetic, array decay the core is C++11 without a heap and works on caller-provided buffers
+#   nodiscard, nested namespaces, designated  need C++17 or C++20; the core is C++11
+#   initializers, ranges
+#   pragma once                               supported by every compiler this builds with
+#   include-cleaner, use-auto, braced init,   style preferences this project does not follow
+#   default member init, math parentheses
 Checks: >
   -*,
-  abseil-*,
   bugprone-*,
   clang-analyzer-*,
   cppcoreguidelines-*,
@@ -12,14 +19,33 @@ Checks: >
   portability-*,
   readability-*,
   -modernize-use-trailing-return-type,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -cppcoreguidelines-avoid-c-arrays,
+  -modernize-avoid-c-arrays,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -modernize-use-nodiscard,
+  -modernize-concat-nested-namespaces,
+  -modernize-use-designated-initializers,
+  -modernize-use-ranges,
+  -portability-avoid-pragma-once,
+  -misc-include-cleaner,
+  -modernize-use-auto,
+  -modernize-return-braced-init-list,
+  -cppcoreguidelines-use-default-member-init,
+  -modernize-use-default-member-init,
+  -readability-math-missing-parentheses,
+  -bugprone-easily-swappable-parameters,
+  -performance-enum-size,
 
 # The checks above are advice, and most of what they report is style. These find defects, and fail the run (and CI):
 WarningsAsErrors: >
   clang-analyzer-*,
   bugprone-*,
-  -bugprone-easily-swappable-parameters,
   performance-*,
-  -performance-enum-size,
 
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,          value: lower_case }

@@ -25,7 +25,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 
 Everything that is Modbus lives in one portable core that performs no I/O. The blocking classes are a thin layer on top.
 
-```
+```text
 ┌───────────────────────────────────────────────────────────┐
 │ Blocking classes (C++20)                                  │
 │ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
@@ -376,12 +376,14 @@ make
 ### Unit Tests
 
 The test suite has 530+ tests and runs in a few seconds:
+
 - `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
 - `test/transport/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
 - `test/rtu/`, `test/ascii/`, `test/tcp/`: frames, edge cases, broadcast, file records, FIFO queues, event logs
 
 Run tests with:
+
 ```bash
 cd build
 ctest --output-on-failure
@@ -407,6 +409,18 @@ CI runs each target for a minute on every push.
 python3 -m venv .venv && .venv/bin/pip install pymodbus==3.17.0 pyserial==3.5
 .venv/bin/python scripts/test_interop_pymodbus.py build   # needs socat for the serial part
 ```
+
+### Latency
+
+`bench/bench_latency` measures how long a read of ten holding registers takes from request to response: over a local socket with `TcpMaster`/`TcpSlave` and `RtuMaster`/`RtuSlave`, in memory with the core alone, and, for comparison, a plain echo of the same number of bytes over the same socket. The difference between a Modbus row and the echo row is what the library adds to a request.
+
+```bash
+cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARKS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+cmake --build build-bench -j$(nproc)
+./build-bench/bench_latency                        # --iterations N, --max-overhead-us N to fail above a limit
+```
+
+CI runs it on every push and puts the table in the job summary. It needs Linux.
 
 ### Testing with Virtual Serial Ports
 
@@ -491,11 +505,13 @@ mbpoll -m rtu -b 9600 -P even -a 1 -0 -r 0 -t 1 /dev/pts/3 0xFF00
 **"start reference out of range (0)"**: Use the `-0` flag for 0-based addressing.
 
 **"CRC error" or "Invalid CRC"**:
+
 - Check parity matches (`-P even` must match slave's parity)
 - Verify baud rate matches exactly
 - Ensure both sides use the same settings
 
 **"Connection timeout"**:
+
 - Verify socat is still running
 - Check slave is running on the other port
 - Ensure baud rate and slave ID match
@@ -552,6 +568,7 @@ bash scripts/test_master_comprehensive.sh
 ```
 
 **Automated scripts** (run from the repository root after building into `build/`; CI runs all of them):
+
 - RTU E2E: `bash scripts/test_with_mbpoll_comprehensive.sh`
 - TCP E2E: `bash scripts/test_with_mbpoll_tcp.sh` (uses testable_tcp_slave)
 - Master tests: `bash scripts/test_master_comprehensive.sh`
@@ -605,7 +622,7 @@ sudo usermod -a -G dialout $USER
 
 ## Code Coverage
 
-The project maintains comprehensive test coverage (library `src/` typically 90%+ line coverage). Coverage reports are generated automatically in CI and can be generated locally:
+CI measures line coverage of the test suite and reports it to Codecov. To generate the report locally (needs `lcov`):
 
 ```bash
 mkdir -p build-cov && cd build-cov
@@ -616,7 +633,7 @@ make coverage-super_modbus_tests
 # Summary: lcov --list build-cov/filtered-super_modbus_tests.info
 ```
 
-When building with GCC, coverage uses GCC's `gcov` so `.gcda` data is read correctly. With Clang, the project uses the `gcov-llvm-wrapper.sh` script.
+The target works with GCC (using `gcov`) and Clang (using `llvm-cov`), and with lcov 1.x and 2.x. The report leaves out system headers and GoogleTest.
 
 ## Upgrading from 0.1
 
@@ -649,6 +666,7 @@ The repository includes git hooks to automatically check code formatting before 
 ```
 
 This will install:
+
 - **pre-commit hook**: Checks formatting before each commit
 - **pre-push hook**: Checks formatting before each push
 
@@ -659,10 +677,20 @@ git diff --cached --name-only --diff-filter=ACM | grep -E '\.(cpp|hpp|h)$' | xar
 ```
 
 To bypass hooks (not recommended):
+
 ```bash
 git commit --no-verify
 git push --no-verify
 ```
+
+## Releasing
+
+Changes are recorded in [CHANGELOG.md](CHANGELOG.md). To release the version that `CMakeLists.txt` names:
+
+1. Move the "Unreleased" entries of `CHANGELOG.md` under a `## [x.y.z] - date` heading. `scripts/check_version.sh` checks that the two files agree, and CI runs it.
+2. Tag the commit and push the tag: `git tag vx.y.z && git push origin vx.y.z`.
+
+The tag starts `.github/workflows/release.yml`, which checks the tag against both files, builds and tests, creates the GitHub release with that changelog section as its notes, and publishes the API documentation to GitHub Pages. Publishing needs Pages to be enabled once, with "GitHub Actions" as the source (Settings > Pages). `scripts/build_docs.sh` generates the same documentation locally into `docs/html`.
 
 ## License
 

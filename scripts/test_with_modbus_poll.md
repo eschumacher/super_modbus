@@ -115,21 +115,25 @@ make testable_slave
 ## Step 7: Test Operations
 
 ### Read Holding Registers (FC 3)
+
 - Address: 0
 - Quantity: 10
 - Should read 10 registers
 
 ### Write Single Register (FC 6)
+
 - Address: 0
 - Value: 1234
 - Then read back to verify
 
 ### Read Coils (FC 1)
+
 - Address: 0
 - Quantity: 8
 - Should read 8 coils
 
 ### Write Single Coil (FC 5)
+
 - Address: 0
 - Value: ON
 - Then read back to verify
@@ -137,22 +141,26 @@ make testable_slave
 ## Troubleshooting
 
 ### "No Response" Error
+
 - Check baud rate matches (9600, 19200, etc.)
 - Verify parity settings (Even/None)
 - Check stop bits (usually 1)
 - Ensure slave ID matches (default: 1)
 
 ### "Timeout" Error
+
 - Increase timeout in Modbus Poll settings
 - Check serial port is not in use by another application
 - Verify cable/connection
 
 ### "CRC Error"
+
 - Serial port settings must match exactly
 - Check for electrical interference
 - Verify baud rate is correct
 
 ### "Illegal Data Address"
+
 - Check address range:
   - Holding Registers: 0-99
   - Input Registers: 0-49
@@ -201,6 +209,7 @@ make testable_slave
 ### Monitor Communication
 
 Enable verbose logging in your slave application to see:
+
 - Incoming requests
 - Processed function codes
 - Response sent

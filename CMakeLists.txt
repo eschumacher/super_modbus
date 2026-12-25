@@ -173,6 +173,17 @@ if (BUILD_FUZZERS)
     add_subdirectory(fuzz)
 endif()
 
+###################################
+# Benchmarks
+###################################
+option(BUILD_BENCHMARKS "Build the latency benchmark in bench/ (Linux)" OFF)
+if (BUILD_BENCHMARKS)
+    add_executable(bench_latency bench/bench_latency.cpp)
+    target_link_libraries(bench_latency PRIVATE ${PROJECT_NAME}-lib)
+    target_include_directories(bench_latency PRIVATE examples/)
+    super_modbus_warnings(bench_latency)
+endif()
+
 ###############################
 # CPack
 ###############################

@@ -1,0 +1,73 @@
+# Changelog
+
+Notable changes to this project. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
+change the API; the "Changed" and "Removed" sections say how.
+
+## [Unreleased]
+
+### Added
+
+- `bench/bench_latency`: measures request-to-response latency against a plain socket echo (`-DBUILD_BENCHMARKS=ON`)
+- This changelog, and release and documentation workflows that run when a version tag is pushed
+
+## [0.2.0] - 2026-12-25
+
+### Added
+
+- **Portable core** (`super_modbus/core/core.hpp`): one implementation of the protocol for RTU, ASCII and TCP/UDP.
+  Header-only C++11 with no heap, exceptions, RTTI, threads, clock or I/O: you pass in received bytes and the time,
+  and get back bytes to send. Servers expose their data through `core::DataModel`.
+- `GetLastStatus()` and `GetLastException()` on masters: why a call failed (timeout, exception, malformed response,
+  ...)
+- `SetTimeout()` / `GetTimeout()` and `SetRetries()` / `GetRetries()` on masters
+- `TcpSlave::SetAcceptAnyUnitId()`
+- `super_modbus/super_modbus.hpp` includes the whole library
+- `find_package(super-modbus)` support, with the targets `super-modbus::super-modbus-core` and
+  `super-modbus::super-modbus-lib`
+- Fuzz targets (`-DBUILD_FUZZERS=ON`), an interoperability script against pymodbus, and the options
+  `SUPER_MODBUS_WARNINGS_AS_ERRORS` and `BUILD_FUZZERS`
+- Examples: `example_core`, `example_bare_metal`, `example_tcp_server`
+
+### Changed
+
+- **Register values are `uint16_t`** instead of `int16_t`
+- **A successful response has `ExceptionCode::kNone`**, and `IsException()` says whether the device refused.
+  `kAcknowledge` (05) is only the Modbus exception of that name.
+- **A TCP slave answers unit id 0 and 255** like its own id. Broadcast exists on serial lines only.
+- **Wire formats now follow the specification** (V1.1b3) on every transport:
+  - 11 Get Comm Event Counter: two-byte status
+  - 12 Get Comm Event Log: byte count, two-byte status, one byte per event, newest first
+  - 17 Report Server ID and 23 Read/Write Multiple Registers: the response carries a byte count
+  - 20 Read File Record: reference type in requests; no file or record numbers in responses
+  - 24 Read FIFO Queue: the byte count includes the FIFO count
+- A quantity of 0, or one beyond the protocol limit, is answered with "illegal data value"
+- A write only succeeds if the response echoes the request
+- A timeout of 0 waits forever, on every transport
+- `ReadFileRecord()` returns `FileRecordMap`
+- Tests and examples are off by default when the project is used as a subproject, and tests build in every build
+  type
+- The test target is `super_modbus_tests` (the program is still `test/run_tests`)
+
+### Removed
+
+- `SetException()`, `ExceptionCode::kInvalidExceptionCode`, `MasterBase::kDefaultTimeoutMs`
+- `hello_world()`, `main.cpp` and the `super-modbus` executable
+- The `std::hash<std::pair>` specialisation
+
+### Fixed
+
+- RTU frames that the transport split or joined were dropped
+- Device exception 05 was reported as success
+- A short request aborted the process in `TcpSlave`
+- `AddHoldingRegisters()` never returned for a span ending at address 65535
+- `Diagnostics()`, `GetComEventLog()` and `ReadFileRecord()` accepted malformed responses
+- `testable_slave` never opened its serial port
+- The UDP example transport lost most of each datagram
+
+## 0.1.0
+
+The first version. Never tagged.
+
+[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.2.0

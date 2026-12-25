@@ -29,13 +29,24 @@ function(AddCoverage target)
             endif()
         endif()
 
+        # lcov 2 stops on inconsistencies in what the compiler reports for functions that come out of macros, which
+        # is every TEST(), and on an exclude pattern that matches nothing. Neither affects the line counts, so they
+        # are reported and not fatal. Excluded: system headers and third-party code (GoogleTest).
+        execute_process(COMMAND ${LCOV_PATH} --version OUTPUT_VARIABLE LCOV_VERSION_OUTPUT ERROR_QUIET)
+        string(REGEX MATCH "[0-9]+\\.[0-9]+" LCOV_VERSION "${LCOV_VERSION_OUTPUT}")
+        set(LCOV_TOLERANCE "")
+        if(LCOV_VERSION AND NOT LCOV_VERSION VERSION_LESS 2.0)
+            set(LCOV_TOLERANCE --ignore-errors mismatch,inconsistent,unused)
+        endif()
+
         add_custom_target(coverage-${target}
             COMMENT "Running coverage for ${target}..."
             COMMAND ${LCOV_PATH} --gcov-tool ${GCOV_TOOL} -d . --zerocounters
             COMMAND $<TARGET_FILE:${target}>
-            COMMAND ${LCOV_PATH} --gcov-tool ${GCOV_TOOL} -d . --capture -o coverage.info
-            COMMAND ${LCOV_PATH} --gcov-tool ${GCOV_TOOL} -r coverage.info '/usr/include/*' -o filtered-${target}.info
-            COMMAND ${GENHTML_PATH} -o coverage-${target} filtered-${target}.info --legend
+            COMMAND ${LCOV_PATH} --gcov-tool ${GCOV_TOOL} -d . --capture -o coverage.info ${LCOV_TOLERANCE}
+            COMMAND ${LCOV_PATH} --gcov-tool ${GCOV_TOOL} -r coverage.info '/usr/*' '*/_deps/*' -o filtered-${target}.info
+                    ${LCOV_TOLERANCE}
+            COMMAND ${GENHTML_PATH} -o coverage-${target} filtered-${target}.info --legend ${LCOV_TOLERANCE}
             COMMAND rm -rf coverage.info
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         )

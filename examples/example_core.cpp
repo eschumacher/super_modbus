@@ -44,51 +44,53 @@ class Thermostat final : public DataModel {
 // Swap RtuFraming for AsciiFraming or MbapFraming (TCP, UDP) here; the rest stays the same.
 typedef RtuFraming Framing;
 
-static Status Transact(ClientSession<Framing> &client, ServerSession<Framing> &server, ByteView request_pdu) {
-  static uint16_t transaction_id = 0;
+// Carries one request to the server and its response back. The client never waits: it is told what arrived and what
+// time it is, and says how the request ended.
+static Reply Transact(Client<Framing> &client, ServerSession<Framing> &server, const Request &request) {
   uint32_t now_ms = 0;
   uint8_t wire[Framing::kMaxAduSize];
-  uint8_t reply[Framing::kMaxAduSize];
+  uint8_t response[Framing::kMaxAduSize];
+  Reply reply;
 
-  const size_t request_size = client.Begin(Adu(1, ++transaction_id, request_pdu), wire, now_ms, 1000);
+  const Started started = client.Start(request, wire, now_ms);
+  if (started.size == 0) {
+    reply.status = started.status;  // the request breaks a protocol limit, or another one is still outstanding
+    return reply;
+  }
 
   // The server may receive any number of bytes at a time; here, one
-  size_t reply_size = 0;
-  for (size_t i = 0; i < request_size; ++i) {
+  size_t response_size = 0;
+  for (size_t i = 0; i < started.size; ++i) {
     ByteView received(&wire[i], 1);
-    reply_size += server.Process(received, reply);
+    response_size += server.Process(received, response);
   }
 
-  ByteView received(reply, reply_size);
-  while (client.Poll(received, now_ms) == Status::kPending) {
+  ByteView received(response, response_size);
+  while (!client.Poll(received, now_ms, reply)) {
     ++now_ms;  // nothing more to receive: let time pass until the timeout
   }
-  return client.GetStatus();
+  return reply;  // its views point into the client, and are valid until the client is used again
 }
 
 int main() {
   Thermostat thermostat;
   ServerSession<Framing> server(thermostat, 1);
-  ClientSession<Framing> client;
-  uint8_t pdu[kMaxPduSize];
+  Client<Framing> client;
 
-  size_t size = BuildWriteSingleRegister(0, 215, ByteOrder::BigEndian, pdu);
-  if (Transact(client, server, ByteView(pdu, size)) != Status::kOk) {
+  if (Transact(client, server, Request::WriteSingleRegister(1, 0, 215)).status != Status::kOk) {
     return 1;
   }
 
-  RegisterView registers;
-  size = BuildReadRequest(FunctionCode::kReadHR, 0, 2, ByteOrder::BigEndian, pdu);
-  if (Transact(client, server, ByteView(pdu, size)) != Status::kOk ||
-      ParseRegisters(client.Response(), 2, ByteOrder::BigEndian, registers) != Status::kOk) {
+  Reply reply = Transact(client, server, Request::ReadHoldingRegisters(1, 0, 2));
+  if (reply.status != Status::kOk) {
     return 1;
   }
-  printf("setpoint %d, temperature %d\n", registers[0], registers[1]);
+  printf("setpoint %d, temperature %d\n", reply.Registers()[0], reply.Registers()[1]);
 
-  size = BuildWriteSingleRegister(0, 999, ByteOrder::BigEndian, pdu);
-  if (Transact(client, server, ByteView(pdu, size)) != Status::kException) {
+  reply = Transact(client, server, Request::WriteSingleRegister(1, 0, 999));
+  if (reply.status != Status::kException) {
     return 1;
   }
-  printf("setpoint 999 refused with exception %d\n", static_cast<int>(client.Exception()));
+  printf("setpoint 999 refused with exception %d\n", static_cast<int>(reply.exception));
   return 0;
 }

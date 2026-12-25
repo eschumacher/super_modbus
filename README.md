@@ -79,7 +79,41 @@ void on_receive(const uint8_t *bytes, size_t size) {
 
 On serial lines, also call `server.NotifyIdle(reply)` when nothing has arrived for a few milliseconds, so that a corrupted request cannot hold back the next one.
 
-A client is symmetric: build a request with `BuildReadRequest()` and friends, start it with `ClientSession::Begin()`, then call `Poll(received, now_ms)` until it stops returning `Status::kPending`. See `examples/example_core.cpp` for a complete program.
+A client never waits either. You start requests, hand over what arrives and the time, and hear how each request ended, through a callback or by polling:
+
+```cpp
+Client<MbapFraming> client;                      // RtuFraming, AsciiFraming: the same code
+uint8_t frame[MbapFraming::kMaxAduSize];
+
+void OnRegisters(void *context, const Reply &reply) {
+  if (reply.status == Status::kOk) {
+    use(reply.Registers());                      // valid until this function returns
+  }                                              // otherwise: kException (reply.exception), kTimeout, ...
+}
+
+// Start a request: nothing is sent or awaited here, you get the bytes to send
+Started started = client.Start(Request::ReadHoldingRegisters(1, 0, 10), frame, now_ms, &OnRegisters, context);
+if (started.size != 0) {
+  send(frame, started.size);
+}
+
+// Whenever bytes arrive, and whenever the timer below fires
+client.Process(ByteView(bytes, count), now_ms);  // calls OnRegisters when the request has ended
+
+// How long to wait if nothing arrives: until the earliest request times out
+uint32_t wait_ms;
+if (client.NextTimeout(now_ms, wait_ms)) {
+  arm_timer(wait_ms);
+}
+```
+
+- A response is reported with the byte that completes it. Nothing in the library sleeps, polls a clock or waits for a silent line, so it adds no latency of its own: `bench/bench_latency` measures the event-driven client within a few microseconds of a plain socket echo.
+- Over TCP and UDP several requests can be outstanding at once (eight by default, `Client<MbapFraming, N>` for another number), and responses are matched by transaction id in whatever order they arrive. On a serial line, where the protocol allows one request at a time, `Start()` answers `Status::kBusy` until the previous request has been reported.
+- Without a callback, call `client.Poll(in, now_ms, reply)` until it returns false: it hands out the same replies one at a time.
+- Every request that was started is reported exactly once: with its response, an exception, a timeout, or the status given to `Abort()` when the connection is lost.
+- The response is checked against the request before it is reported as `kOk` (quantity, byte counts, the echo of a write), and `Reply` gives typed access to it: `Registers()`, `Bits()`, `Data()`, `ExceptionStatus()`, `EventCounter()`.
+
+`examples/example_core.cpp` is a complete program, and `examples/example_event_loop.cpp` runs a client with pipelined requests and timeouts in a single-threaded `poll()` loop.
 
 ## Quick Start
 
@@ -360,6 +394,7 @@ make
 # Run examples
 ./example_core                            # portable core: client and server through two buffers
 ./example_bare_metal                      # portable core: RTU server as firmware would write it (simulated on a PC)
+./example_event_loop                      # portable core: TCP client in a poll() loop, pipelined requests, no sleeps
 ./example_loopback                        # blocking master and slave in one process
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients on the core alone

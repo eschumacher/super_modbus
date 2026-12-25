@@ -10,6 +10,55 @@ template class ServerSession<MbapFraming>;
 template class ClientSession<RtuFraming>;
 template class ClientSession<AsciiFraming>;
 template class ClientSession<MbapFraming>;
+template class Client<RtuFraming>;
+template class Client<AsciiFraming>;
+template class Client<MbapFraming>;
+template class Client<MbapFraming, 1>;
+
+// Everything that is not a member of a class template
+inline Status UseEventClient() {
+  Client<RtuFraming> client;
+  uint8_t tx[RtuFraming::kMaxAduSize];
+  const uint16_t values[2] = {1, 2};
+  const bool bits[2] = {true, false};
+  const FileRecordRef records[1] = {{4, 1, 2}};
+  const Request requests[] = {
+      Request::ReadCoils(1, 0, 1),
+      Request::ReadDiscreteInputs(1, 0, 1),
+      Request::ReadHoldingRegisters(1, 0, 1),
+      Request::ReadInputRegisters(1, 0, 1),
+      Request::WriteSingleCoil(1, 0, true),
+      Request::WriteSingleRegister(1, 0, 1),
+      Request::WriteMultipleCoils(1, 0, bits),
+      Request::WriteMultipleRegisters(1, 0, values),
+      Request::MaskWriteRegister(1, 0, 1, 2),
+      Request::ReadWriteRegisters(1, 0, 1, 0, values),
+      Request::ReadFifoQueue(1, 0),
+      Request::ReadExceptionStatus(1),
+      Request::Diagnostics(1, 0),
+      Request::GetCommEventCounter(1),
+      Request::GetCommEventLog(1),
+      Request::ReportServerId(1),
+      Request::ReadFileRecords(1, records),
+      Request::WriteFileRecord(1, 4, 1, values),
+      Request::Pdu(1, ByteView(tx, 1)),
+  };
+  Reply reply;
+  for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); ++i) {
+    (void)client.Start(requests[i], tx, 0);
+    client.Abort();
+    ByteView nothing;
+    (void)client.Poll(nothing, 0, reply);
+    uint16_t status_word = 0;
+    uint16_t event_count = 0;
+    (void)reply.Registers();
+    (void)reply.Bits();
+    (void)reply.Data();
+    (void)reply.ExceptionStatus();
+    (void)reply.EventCounter(status_word, event_count);
+  }
+  return reply.status;
+}
 
 }  // namespace core
 }  // namespace supermb

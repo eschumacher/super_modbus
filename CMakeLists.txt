@@ -133,6 +133,11 @@ if (BUILD_EXAMPLES)
     # The rest use POSIX sockets or serial ports (see examples/*_transport.hpp)
     # The transports in examples/ are written for Linux (sockets, termios), so the programs that use them are too
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(example_event_loop examples/example_event_loop.cpp)
+        target_link_libraries(example_event_loop PRIVATE ${PROJECT_NAME}-core)
+        set_target_properties(example_event_loop PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+        super_modbus_warnings(example_event_loop)
+
         add_executable(example_tcp_server examples/example_tcp_server.cpp)
         target_link_libraries(example_tcp_server PRIVATE ${PROJECT_NAME}-core)
         set_target_properties(example_tcp_server PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)

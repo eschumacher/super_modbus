@@ -2,12 +2,13 @@
  * @file bench_latency.cpp
  * @brief How long a request takes to come back with its response
  *
- * Four measurements, each a read of ten holding registers:
+ * Five measurements, each a read of ten holding registers:
  *
  *   socket echo   the floor: the same bytes there and back over the same socket, with no Modbus involved
+ *   event-driven  core::Client waiting in poll(), and a core::ServerSession in a second thread, over that socket
  *   TCP           TcpMaster and TcpSlave over that socket, the slave in a second thread
  *   RTU           RtuMaster and RtuSlave over that socket (RTU over a stream)
- *   core          client and server sessions in memory: the processing cost alone, no I/O and no threads
+ *   core          client and server in memory: the processing cost alone, no I/O and no threads
  *
  * What the library adds to a request is the difference between a Modbus row and the echo row.
  *
@@ -15,6 +16,7 @@
  *   --max-overhead-us  exit with an error if the median of the TCP or RTU row exceeds the echo median by more
  */
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
@@ -118,6 +120,74 @@ Result Echo(int iterations) {
   return result;
 }
 
+class CountingModel final : public supermb::core::DataModel {
+ public:
+  supermb::ExceptionCode ReadHoldingRegisters(uint16_t address, supermb::core::MutableRegisterView out) override {
+    for (uint16_t i = 0; i < out.size(); ++i) {
+      out.Set(i, static_cast<uint16_t>(address + i));
+    }
+    return supermb::ExceptionCode::kNone;
+  }
+};
+
+/** @brief The event-driven client as an event loop uses it: wait in poll() for bytes or for the next timeout. */
+Result EventDriven(int iterations) {
+  using namespace supermb::core;  // NOLINT(google-build-using-namespace)
+
+  SocketPair sockets;
+  std::thread device([fd = sockets.fds[1]] {
+    CountingModel model;
+    ServerSession<MbapFraming> session(model, 1);
+    uint8_t bytes[MbapFraming::kMaxAduSize];
+    uint8_t response[MbapFraming::kMaxAduSize];
+    for (;;) {
+      const ssize_t count = ::read(fd, bytes, sizeof(bytes));
+      if (count <= 0) {
+        return;
+      }
+      ByteView in(bytes, static_cast<size_t>(count));
+      while (const size_t size = session.Process(in, response)) {
+        if (::write(fd, response, size) != static_cast<ssize_t>(size)) {
+          return;
+        }
+      }
+    }
+  });
+  Client<MbapFraming> client;
+  const auto now_ms = [] {
+    return static_cast<uint32_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+  };
+  const Result result =
+      Measure("event-driven client, core server", iterations, [&client, &now_ms, fd = sockets.fds[0]] {
+        uint8_t bytes[MbapFraming::kMaxAduSize];
+        const Started started = client.Start(Request::ReadHoldingRegisters(1, 0, kRegisters), bytes, now_ms());
+        if (started.size == 0 || ::write(fd, bytes, started.size) != static_cast<ssize_t>(started.size)) {
+          return false;
+        }
+        Reply reply;
+        for (;;) {
+          uint32_t wait_ms = 0;
+          struct pollfd watched = {fd, POLLIN, 0};
+          const int timeout = client.NextTimeout(now_ms(), wait_ms) ? static_cast<int>(wait_ms) : -1;
+          const int ready = ::poll(&watched, 1, timeout);
+          const ssize_t count = ready > 0 ? ::read(fd, bytes, sizeof(bytes)) : 0;
+          if (ready < 0 || count < 0) {
+            return false;
+          }
+          ByteView in(bytes, static_cast<size_t>(count));
+          if (client.Poll(in, now_ms(), reply)) {
+            return reply.status == Status::kOk && reply.Registers().size() == kRegisters;
+          }
+        }
+      });
+  ::shutdown(sockets.fds[0], SHUT_RDWR);
+  device.join();
+  ::close(sockets.fds[0]);
+  ::close(sockets.fds[1]);
+  return result;
+}
+
 template <typename Master, typename Slave>
 Result Blocking(const std::string &name, int iterations) {
   SocketPair sockets;
@@ -146,42 +216,28 @@ Result Blocking(const std::string &name, int iterations) {
 }
 
 Result Core(int iterations) {
-  using namespace supermb;        // NOLINT(google-build-using-namespace)
   using namespace supermb::core;  // NOLINT(google-build-using-namespace)
 
-  class Model final : public DataModel {
-   public:
-    ExceptionCode ReadHoldingRegisters(uint16_t address, MutableRegisterView out) override {
-      for (uint16_t i = 0; i < out.size(); ++i) {
-        out.Set(i, static_cast<uint16_t>(address + i));
-      }
-      return ExceptionCode::kNone;
-    }
-  };
-  static Model model;
+  static CountingModel model;
   static ServerSession<MbapFraming> server(model, 1);
-  static ClientSession<MbapFraming> client;
-  static uint16_t transaction_id = 0;
+  static Client<MbapFraming> client;
   static volatile unsigned sink = 0;
 
   // One sample is a thousand requests: a single one is too short for the clock
   constexpr int kBatch = 1000;
   Result result = Measure("core (in memory)", std::max(iterations / 10, 100), [] {
     for (int i = 0; i < kBatch; ++i) {
-      uint8_t pdu[kMaxPduSize];
       uint8_t wire[MbapFraming::kMaxAduSize];
-      uint8_t reply[MbapFraming::kMaxAduSize];
-      const size_t pdu_size = BuildReadRequest(FunctionCode::kReadHR, 0, kRegisters, ByteOrder::BigEndian, pdu);
-      const size_t size = client.Begin(Adu(1, ++transaction_id, ByteView(pdu, pdu_size)), wire, 0, 1000);
-      ByteView request(wire, size);
-      const size_t reply_size = server.Process(request, reply);
-      ByteView response(reply, reply_size);
-      RegisterView registers;
-      if (client.Poll(response, 0) != Status::kOk ||
-          ParseRegisters(client.Response(), kRegisters, ByteOrder::BigEndian, registers) != Status::kOk) {
+      uint8_t response_bytes[MbapFraming::kMaxAduSize];
+      const Started started = client.Start(Request::ReadHoldingRegisters(1, 0, kRegisters), wire, 0);
+      ByteView request(wire, started.size);
+      const size_t response_size = server.Process(request, response_bytes);
+      ByteView response(response_bytes, response_size);
+      Reply reply;
+      if (!client.Poll(response, 0, reply) || reply.Registers().size() != kRegisters) {
         return false;
       }
-      sink = sink + registers[kRegisters - 1];
+      sink = sink + reply.Registers()[kRegisters - 1];
     }
     return true;
   });
@@ -212,6 +268,7 @@ int main(int argc, char *argv[]) {
   const Result echo = Echo(iterations);
   const std::vector<Result> results{
       echo,
+      EventDriven(iterations),
       Blocking<supermb::TcpMaster, supermb::TcpSlave>("TCP master and slave", iterations),
       Blocking<supermb::RtuMaster, supermb::RtuSlave>("RTU master and slave", iterations),
       Core(iterations),

@@ -389,6 +389,7 @@ jobs:
       run: |
         ./build/example_core
         ./build/example_bare_metal
+        ./build/example_event_loop
         timeout 30 ./build/example_loopback
 
     - name: Run the master example against both TCP server examples
@@ -634,7 +635,7 @@ jobs:
 
     - name: Fuzz each target for a minute
       run: |
-        for target in fuzz_server fuzz_client fuzz_frames; do
+        for target in fuzz_server fuzz_client fuzz_event_client fuzz_frames; do
           mkdir -p "corpus/$target"
           ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 "corpus/$target"
         done

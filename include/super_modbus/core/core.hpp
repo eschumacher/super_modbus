@@ -10,6 +10,7 @@
 
 #include "client.hpp"
 #include "data_model.hpp"
+#include "event_client.hpp"
 #include "framing.hpp"
 #include "pdu.hpp"
 #include "server.hpp"

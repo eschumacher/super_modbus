@@ -45,6 +45,7 @@ add_executable(super_modbus_tests
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_client.cpp
+    core/test_core_event_client.cpp
     transport/test_facade_io.cpp
     transport/test_memory_transport.cpp
 )

@@ -8,6 +8,12 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **Event-driven client** in the core (`core::Client`, `core::Request`, `core::Reply`): start a request, hand over
+  the bytes that arrive and the time, and hear how it ended through a callback or by polling. It never sleeps or
+  waits, reports a response with the byte that completes it, and tells you when the next timeout is due. Over TCP
+  and UDP several requests can be outstanding at once and are matched by transaction id.
+- `Status::kBusy`
+- `examples/example_event_loop.cpp`, and the fuzz target `fuzz_event_client`
 - `bench/bench_latency`: measures request-to-response latency against a plain socket echo (`-DBUILD_BENCHMARKS=ON`)
 - This changelog, and release and documentation workflows that run when a version tag is pushed
 

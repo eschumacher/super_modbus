@@ -22,4 +22,5 @@ endfunction()
 
 add_fuzzer(fuzz_server ${PROJECT_NAME}-core)
 add_fuzzer(fuzz_client ${PROJECT_NAME}-core)
+add_fuzzer(fuzz_event_client ${PROJECT_NAME}-core)
 add_fuzzer(fuzz_frames ${PROJECT_NAME}-lib)

@@ -14,7 +14,8 @@ enum class Status : uint8_t {
   kFramingError,      /**< Byte stream is not Modbus; a TCP connection should be closed */
   kMalformedResponse, /**< Well-framed response whose contents do not match the request */
   kException,         /**< Device replied with a Modbus exception */
-  kTransportError     /**< Transport reported a read or write failure */
+  kTransportError,    /**< Transport reported a read or write failure */
+  kBusy               /**< Too many requests are outstanding to start another */
 };
 
 }  // namespace core

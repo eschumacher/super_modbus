@@ -271,8 +271,10 @@ TEST(CoreAsciiFraming, MatchesReferenceFrame) {
 
 TEST(CoreAsciiFraming, SkipsInvalidFrames) {
   const std::string valid = ":1103006B00037E\r\n";
-  for (const std::string noise : {"garbage", ":1103006B00037F\r\n", ":1103", ":11G3006B00037E\r\n",
-                                  ":1103006B0003E\r\n", ":\r\n", ":1103006B00037E\r\r", ":1103006B00037E\n"}) {
+  // The second is a correct frame but for its missing colon
+  for (const std::string noise :
+       {"garbage", "1103006B00037E\r\n", ":1103006B00037F\r\n", ":1103", ":11G3006B00037E\r\n", ":1103006B0003E\r\n",
+        ":\r\n", ":1103006B00037E\r\r", ":1103006B00037E\n"}) {
     const std::string text = noise + valid;
     EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, Bytes(text.begin(), text.end()), 1),
               (std::vector<Message>{{0x11, 0, {0x03, 0x00, 0x6B, 0x00, 0x03}}}))
@@ -282,7 +284,26 @@ TEST(CoreAsciiFraming, SkipsInvalidFrames) {
 
 TEST(CoreAsciiFraming, AcceptsLowerCase) {
   const std::string text = ":1103006b00037e\r\n";
-  EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, Bytes(text.begin(), text.end()), 1).size(), 1U);
+  EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, Bytes(text.begin(), text.end()), 1),
+            (std::vector<Message>{{0x11, 0, {0x03, 0x00, 0x6B, 0x00, 0x03}}}));
+}
+
+TEST(CoreAsciiFraming, WritesEveryDigitInUpperCaseAndReadsBothCases) {
+  const Message message{0x01, 0, {0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}};
+  const std::string upper = ":0123456789ABCDEF40\r\n";
+  EXPECT_EQ(Encode<AsciiFraming>(message), Bytes(upper.begin(), upper.end()));
+  const std::string lower = ":0123456789abcdef40\r\n";
+  EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, Bytes(lower.begin(), lower.end()), 1),
+            std::vector<Message>{message});
+}
+
+TEST(CoreMbapFraming, CarriesEveryTransactionId) {
+  for (const uint16_t id : {0x0000, 0x0001, 0x7FFF, 0x8000, 0xFFFF}) {
+    const Message message{1, id, {0x07}};
+    EXPECT_EQ(DecodeAll<MbapFraming>(Direction::kRequest, Encode<MbapFraming>(message), 1),
+              std::vector<Message>{message})
+        << id;
+  }
 }
 
 TEST(CoreMbapFraming, MatchesReferenceFrame) {
@@ -292,6 +313,7 @@ TEST(CoreMbapFraming, MatchesReferenceFrame) {
 
 TEST(CoreMbapFraming, FailsOnInvalidHeaderUntilReset) {
   for (const Bytes &header : {Bytes{0, 1, 0, 1, 0, 6, 1, 3},       // protocol id
+                              Bytes{0, 1, 0, 0, 0, 0, 1, 7},       // length 0
                               Bytes{0, 1, 0, 0, 0, 1, 1, 3},       // no function code
                               Bytes{0, 1, 0, 0, 0, 255, 1, 3}}) {  // longer than any PDU
     MbapFraming::Decoder decoder(Direction::kRequest);

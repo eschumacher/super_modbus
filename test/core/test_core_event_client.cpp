@@ -223,8 +223,20 @@ TYPED_TEST(EventClient, ReportsExceptions) {
   EXPECT_EQ(reply.unit_id, 1);
   EXPECT_EQ(reply.function_code, 3);
 
-  // An exception response that stops after the function code is not one
-  EXPECT_EQ(this->Answer({0x83, 0x02}).status, Status::kException);
+  // 5 (acknowledge) is an exception like any other: the device has not completed the request
+  for (uint8_t code : {1, 2, 3, 4, 5, 6, 8, 10, 11}) {
+    const Reply refused = this->Answer({0x83, code});
+    EXPECT_EQ(refused.status, Status::kException);
+    EXPECT_EQ(static_cast<uint8_t>(refused.exception), code);
+  }
+
+  // An exception response that stops after the function code is not one. RTU cannot even deliver it: without a
+  // length field, the frame is taken to be longer and never completes.
+  if (!std::is_same<TypeParam, RtuFraming>::value) {
+    const Reply incomplete = this->Answer({0x83});
+    EXPECT_EQ(incomplete.status, Status::kMalformedResponse);
+    EXPECT_EQ(incomplete.exception, ExceptionCode::kNone);
+  }
 }
 
 TYPED_TEST(EventClient, CompletesWithTheLastByte) {
@@ -615,6 +627,27 @@ TEST_F(RtuEventClient, AResponseOfUnknownLengthEndsWithItsChecksum) {
   }
   ASSERT_TRUE(Poll({frame.back()}, 1, reply));
   EXPECT_EQ(Bytes(reply.pdu.begin(), reply.pdu.end()), (Bytes{0x41, 6, 7, 8, 9}));
+}
+
+TEST(AsciiEventClient, IgnoresWhatIsNotTheResponse) {
+  Client<AsciiFraming, 1> client;
+  uint8_t tx[AsciiFraming::kMaxAduSize];
+  ASSERT_EQ(client.Start(Request::ReadHoldingRegisters(1, 0, 1), tx, 0).status, Status::kPending);
+  Reply reply;
+  // Another device's response, a response to another function, and a frame with a bad checksum
+  Bytes stream = Frame<AsciiFraming>(2, 0, {0x03, 0x02, 0, 1});
+  const Bytes other_function = Frame<AsciiFraming>(1, 0, {0x04, 0x02, 0, 2});
+  Bytes corrupt = Frame<AsciiFraming>(1, 0, {0x03, 0x02, 0, 3});
+  corrupt[corrupt.size() - 3] ^= 0x01;
+  stream.insert(stream.end(), other_function.begin(), other_function.end());
+  stream.insert(stream.end(), corrupt.begin(), corrupt.end());
+  ByteView in(stream);
+  EXPECT_FALSE(client.Poll(in, 1, reply));
+  const Bytes own = Frame<AsciiFraming>(1, 0, {0x03, 0x02, 0, 4});
+  in = ByteView(own);
+  ASSERT_TRUE(client.Poll(in, 1, reply));
+  EXPECT_EQ(reply.status, Status::kOk);
+  EXPECT_EQ(reply.Registers()[0], 4);
 }
 
 TEST(AsciiEventClient, OneRequestAtATime) {

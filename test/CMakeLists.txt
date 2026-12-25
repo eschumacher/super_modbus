@@ -17,26 +17,6 @@ endforeach()
 
 add_executable(super_modbus_tests
     test_gtest.cpp
-    ascii/test_ascii_frame.cpp
-    ascii/test_ascii_integration.cpp
-    rtu/test_rtu_slave.cpp
-    rtu/test_rtu_master.cpp
-    rtu/test_new_function_codes.cpp
-    rtu/test_remaining_function_codes.cpp
-    rtu/test_error_handling.cpp
-    rtu/test_edge_cases.cpp
-    rtu/test_integration.cpp
-    rtu/test_master_integration.cpp
-    rtu/test_broadcast.cpp
-    rtu/test_fifo_queue.cpp
-    rtu/test_event_log.cpp
-    rtu/test_rtu_frame_edge_cases.cpp
-    rtu/test_rtu_request_edge_cases.cpp
-    tcp/test_tcp_frame.cpp
-    tcp/test_tcp_master.cpp
-    tcp/test_tcp_slave.cpp
-    tcp/test_tcp_frame_edge_cases.cpp
-    tcp/test_tcp_request_edge_cases.cpp
     common/test_byte_helpers.cpp
     common/test_common_utilities.cpp
     common/test_crc16.cpp

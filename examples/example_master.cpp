@@ -28,14 +28,16 @@ namespace {
 
 int g_failures = 0;
 
-/** @brief Say why the last call on `master` failed. */
-std::string Explain(const supermb::MasterBase &master) {
+/** @brief Say how a call ended. Every call returns a Result, which holds the value or the reason there is none. */
+std::string Explain(const supermb::Result<void> &result) {
   using supermb::core::Status;
-  switch (master.GetLastStatus()) {
+  switch (result.status()) {
+    case Status::kOk:
+      return "ok";
     case Status::kTimeout:
       return "no response (timeout)";
     case Status::kException:
-      return "the device answered with exception " + std::to_string(static_cast<int>(master.GetLastException()));
+      return "the device answered with exception " + std::to_string(static_cast<int>(result.exception()));
     case Status::kInvalidArgument:
       return "the request cannot be expressed in Modbus";
     case Status::kMalformedResponse:
@@ -45,17 +47,21 @@ std::string Explain(const supermb::MasterBase &master) {
     case Status::kTransportError:
       return "the transport failed";
     default:
-      return "ok";
+      return "failed";
   }
 }
 
-void Report(const std::string &step, bool ok, const supermb::MasterBase &master) {
+void Report(const std::string &step, bool ok, const supermb::Result<void> &result) {
   std::cout << (ok ? "  ok    " : "  FAIL  ") << step;
   if (!ok) {
-    std::cout << ": " << Explain(master);
+    std::cout << ": " << (result ? "unexpected value" : Explain(result));
     ++g_failures;
   }
   std::cout << "\n";
+}
+
+void Report(const std::string &step, const supermb::Result<void> &result) {
+  Report(step, result.ok(), result);
 }
 
 int Run(supermb::MasterBase &master, uint8_t unit) {
@@ -64,53 +70,52 @@ int Run(supermb::MasterBase &master, uint8_t unit) {
 
   // Read-only data
   const auto inputs = master.ReadInputRegisters(unit, 0, 2);
-  Report("read input registers 0-1", inputs.has_value(), master);
+  Report("read input registers 0-1", inputs);
   if (inputs) {
     std::cout << "        " << (*inputs)[0] << ", " << (*inputs)[1] << "\n";
   }
-  const auto discrete = master.ReadDiscreteInputs(unit, 0, 8);
-  Report("read discrete inputs 0-7", discrete.has_value(), master);
+  Report("read discrete inputs 0-7", master.ReadDiscreteInputs(unit, 0, 8));
 
   // One register
-  Report("write holding register 0 = 215", master.WriteSingleRegister(unit, 0, 215), master);
+  Report("write holding register 0 = 215", master.WriteSingleRegister(unit, 0, 215));
   const auto setpoint = master.ReadHoldingRegisters(unit, 0, 1);
-  Report("read it back", setpoint.has_value() && (*setpoint)[0] == 215, master);
+  Report("read it back", setpoint == std::vector<uint16_t>{215}, setpoint);
 
   // Several registers in one request
   const std::array<uint16_t, 4> values{0x1234, 0x5678, 0x9ABC, 0xDEF0};
-  Report("write holding registers 10-13", master.WriteMultipleRegisters(unit, 10, values), master);
+  Report("write holding registers 10-13", master.WriteMultipleRegisters(unit, 10, values));
   const auto read_back = master.ReadHoldingRegisters(unit, 10, 4);
-  Report("read them back", read_back == std::vector<uint16_t>(values.begin(), values.end()), master);
+  Report("read them back", read_back == std::vector<uint16_t>(values.begin(), values.end()), read_back);
 
   // Change some bits of a register without a read-modify-write on this side: keep the low byte, set the high to 0xAB
-  Report("mask write register 10", master.MaskWriteRegister(unit, 10, 0x00FF, 0xAB00), master);
+  Report("mask write register 10", master.MaskWriteRegister(unit, 10, 0x00FF, 0xAB00));
   const auto masked = master.ReadHoldingRegisters(unit, 10, 1);
-  Report("read it back", masked.has_value() && (*masked)[0] == 0xAB34, master);
+  Report("read it back", masked == std::vector<uint16_t>{0xAB34}, masked);
 
   // Write and read in one round trip; the device writes first
   const std::array<uint16_t, 2> pair{1, 2};
   const auto combined = master.ReadWriteMultipleRegisters(unit, 10, 4, 12, pair);
   Report("write registers 12-13 and read 10-13 in one request", combined == std::vector<uint16_t>{0xAB34, 0x5678, 1, 2},
-         master);
+         combined);
 
   // Coils
-  Report("write coil 0 on", master.WriteSingleCoil(unit, 0, true), master);
+  Report("write coil 0 on", master.WriteSingleCoil(unit, 0, true));
   const std::array<bool, 4> pattern{true, false, true, true};
-  Report("write coils 1-4", master.WriteMultipleCoils(unit, 1, pattern), master);
+  Report("write coils 1-4", master.WriteMultipleCoils(unit, 1, pattern));
   const auto coils = master.ReadCoils(unit, 0, 5);
-  Report("read coils 0-4", coils == std::vector<bool>{true, true, false, true, true}, master);
+  Report("read coils 0-4", coils == std::vector<bool>{true, true, false, true, true}, coils);
 
   // A device says no with an exception, which is not the same as not answering
   const auto missing = master.ReadHoldingRegisters(unit, 60000, 1);
-  const bool refused = !missing.has_value() && master.GetLastStatus() == supermb::core::Status::kException;
+  const bool refused = missing.status() == supermb::core::Status::kException;
   std::cout << (refused ? "  ok    " : "  FAIL  ")
-            << "read holding register 60000, which should not exist: " << Explain(master) << "\n";
+            << "read holding register 60000, which should not exist: " << Explain(missing) << "\n";
   g_failures += refused ? 0 : 1;
 
   // And some requests never leave: Modbus cannot carry more than 125 registers in one response
-  const bool sent = master.ReadHoldingRegisters(unit, 0, 126).has_value();
-  Report("refuse to ask for 126 registers at once",
-         !sent && master.GetLastStatus() == supermb::core::Status::kInvalidArgument, master);
+  const auto too_many = master.ReadHoldingRegisters(unit, 0, 126);
+  Report("refuse to ask for 126 registers at once", too_many.status() == supermb::core::Status::kInvalidArgument,
+         too_many);
 
   std::cout << (g_failures == 0 ? "\nAll steps passed.\n" : "\nSome steps failed.\n");
   return g_failures == 0 ? 0 : 1;

@@ -21,6 +21,6 @@ function(add_fuzzer name library)
 endfunction()
 
 add_fuzzer(fuzz_server ${PROJECT_NAME}-core)
-add_fuzzer(fuzz_client ${PROJECT_NAME}-core)
+add_fuzzer(fuzz_parsers ${PROJECT_NAME}-core)
 add_fuzzer(fuzz_event_client ${PROJECT_NAME}-core)
-add_fuzzer(fuzz_frames ${PROJECT_NAME}-lib)
+add_fuzzer(fuzz_blocking ${PROJECT_NAME}-lib)

@@ -94,28 +94,8 @@ struct ProtocolBase {
   }
 };
 
-struct Rtu : ProtocolBase<RtuMaster, RtuSlave, core::RtuFraming> {
-  /** @brief Run a request PDU through Slave::Process() and return the response PDU. */
-  template <typename SlaveT>
-  static Bytes Execute(SlaveT &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    RtuRequest request({unit_id, static_cast<FunctionCode>(pdu[0])});
-    request.SetRawData(supermb::core::Span<const uint8_t>(pdu).Skip(1));
-    return slave.Process(request).ToPdu();
-  }
-};
-
-struct Ascii : ProtocolBase<AsciiMaster, AsciiSlave, core::AsciiFraming> {
-  static Bytes Execute(AsciiSlave &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    return Rtu::Execute(slave, pdu, unit_id);
-  }
-};
-
-struct Tcp : ProtocolBase<TcpMaster, TcpSlave, core::MbapFraming> {
-  static Bytes Execute(TcpSlave &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    TcpRequest request({1, unit_id, static_cast<FunctionCode>(pdu[0])});
-    request.SetRawData(supermb::core::Span<const uint8_t>(pdu).Skip(1));
-    return slave.Process(request).ToPdu();
-  }
-};
+struct Rtu : ProtocolBase<RtuMaster, RtuSlave, core::RtuFraming> {};
+struct Ascii : ProtocolBase<AsciiMaster, AsciiSlave, core::AsciiFraming> {};
+struct Tcp : ProtocolBase<TcpMaster, TcpSlave, core::MbapFraming> {};
 
 }  // namespace supermb::test

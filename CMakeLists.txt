@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15.0)
-project(super-modbus VERSION 0.2.0 LANGUAGES C CXX)
+project(super-modbus VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,17 +48,8 @@ target_include_directories(${PROJECT_NAME}-core
 add_library(${PROJECT_NAME}-lib
     STATIC
     src/common/master_base.cpp
-    src/common/modbus_request.cpp
     src/common/register_bank.cpp
-    src/rtu/rtu_slave.cpp
-    src/rtu/rtu_frame.cpp
-    src/rtu/rtu_master.cpp
-    src/ascii/ascii_frame.cpp
-    src/ascii/ascii_master.cpp
-    src/ascii/ascii_slave.cpp
-    src/tcp/tcp_slave.cpp
-    src/tcp/tcp_frame.cpp
-    src/tcp/tcp_master.cpp
+    src/common/slave_base.cpp
     src/transport/polling_transport.cpp
 )
 

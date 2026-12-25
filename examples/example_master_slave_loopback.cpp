@@ -9,7 +9,6 @@
 
 #include <iostream>
 #include <vector>
-#include "super_modbus/rtu/rtu_frame.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/transport/memory_transport.hpp"
@@ -17,9 +16,7 @@
 int main() {
   using supermb::AddressSpan;
   using supermb::MemoryTransport;
-  using supermb::RtuFrame;
   using supermb::RtuMaster;
-  using supermb::RtuRequest;
   using supermb::RtuSlave;
 
   std::cout << "=== Modbus RTU Master-Slave Loopback Example ===\n\n";
@@ -67,7 +64,7 @@ int main() {
   // Example 1: Master writes, then reads
   std::cout << "Example 1: Write then read holding register\n";
   std::cout << "  Master writing register 0 = 0x1234...\n";
-  bool success = master.WriteSingleRegister(1, 0, 0x1234);
+  bool success = master.WriteSingleRegister(1, 0, 0x1234).ok();
   simulate_communication();
   if (success) {
     std::cout << "  Write successful!\n";
@@ -87,7 +84,7 @@ int main() {
   std::cout << "\nExample 2: Write multiple registers\n";
   std::vector<uint16_t> values{100, 200, 300, 400, 500};
   std::cout << "  Master writing " << values.size() << " registers...\n";
-  success = master.WriteMultipleRegisters(1, 0, values);
+  success = master.WriteMultipleRegisters(1, 0, values).ok();
   simulate_communication();
   if (success) {
     std::cout << "  Write successful!\n";
@@ -124,7 +121,7 @@ int main() {
   // Convert vector<bool> to regular bool array for span
   bool bool_array[8] = {coil_values[0], coil_values[1], coil_values[2], coil_values[3],
                         coil_values[4], coil_values[5], coil_values[6], coil_values[7]};
-  success = master.WriteMultipleCoils(1, 0, supermb::core::Span<const bool>(bool_array));
+  success = master.WriteMultipleCoils(1, 0, supermb::core::Span<const bool>(bool_array)).ok();
   simulate_communication();
   if (success) {
     std::cout << "  Write successful!\n";
@@ -151,7 +148,7 @@ int main() {
   // Example 7: Broadcast write
   std::cout << "\nExample 7: Broadcast write (slave ID 0)\n";
   std::cout << "  Master broadcasting write to all slaves...\n";
-  success = master.WriteSingleRegister(0, 0, static_cast<uint16_t>(0xABCD));  // Broadcast (no response)
+  success = master.WriteSingleRegister(0, 0, static_cast<uint16_t>(0xABCD)).ok();  // Broadcast (no response)
   if (success) {
     std::cout << "  Broadcast successful (no response expected)\n";
   }

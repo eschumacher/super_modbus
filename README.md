@@ -19,7 +19,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: 650+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: 400+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
@@ -32,7 +32,7 @@ Everything that is Modbus lives in one portable core that performs no I/O. The b
 │ over your ByteTransport                                   │
 ├───────────────────────────────────────────────────────────┤
 │ Portable core (C++11, header-only, supermb::core)         │
-│   ClientSession<Framing>   ServerSession<Framing>         │
+│   Client<Framing>          ServerSession<Framing>         │
 │   RtuFraming, AsciiFraming, MbapFraming (TCP, UDP)        │
 │   Requests, responses, and Server + your DataModel        │
 └───────────────────────────────────────────────────────────┘
@@ -117,122 +117,75 @@ if (client.NextTimeout(now_ms, wait_ms)) {
 
 ## Quick Start
 
-### Using as a Master/Client (RTU)
+### Master (client)
+
+`RtuMaster`, `AsciiMaster` and `TcpMaster` offer the same calls; only the framing differs.
 
 ```cpp
-#include "super_modbus/rtu/rtu_master.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
+#include "super_modbus/tcp/tcp_master.hpp"   // or rtu/rtu_master.hpp, ascii/ascii_master.hpp
 
-// Create a transport (implement your own ByteTransport for serial/TCP/etc.)
-supermb::MemoryTransport transport;  // For testing; use your own transport in production
-supermb::RtuMaster master(transport);
+MyTransport transport;                // your ByteTransport: see below, and examples/ for sockets and serial ports
+supermb::TcpMaster master(transport);
 
 // How long to wait for an answer, and how often to ask again when none (or a damaged one) arrives
 master.SetTimeout(500);  // ms; the default is 1000
 master.SetRetries(2);    // the default is 0. Device exceptions are answers and are never retried.
 
-// Read holding registers from slave ID 1
-auto registers = master.ReadHoldingRegisters(1, 0, 10);
-if (registers.has_value()) {
+// Every call returns a Result: the value, or the reason there is none
+auto registers = master.ReadHoldingRegisters(1, 0, 10);   // unit 1, address 0, 10 registers
+if (registers) {
     for (uint16_t value : *registers) {
         // Registers are uint16_t, as on the wire. Cast to int16_t where the device defines one as signed.
     }
+} else if (registers.status() == supermb::core::Status::kException) {
+    supermb::ExceptionCode code = registers.exception();   // the device refused: illegal address, busy, ...
+} else {
+    supermb::core::Status why = registers.status();        // kTimeout, kTransportError, kMalformedResponse, ...
 }
 
-// Write a single register
-bool success = master.WriteSingleRegister(1, 0, 42);
-
-// Find out why something failed: timeout, device exception, malformed response, ...
-if (!success && master.GetLastStatus() == supermb::core::Status::kException) {
-    supermb::ExceptionCode code = master.GetLastException();
+// Writes return a Result too
+if (!master.WriteSingleRegister(1, 0, 42)) {
+    // not written
 }
-
-// Read coils
-auto coils = master.ReadCoils(1, 0, 8);
-if (coils.has_value()) {
-    // Process coil values
-}
-
-// Write multiple registers
 std::vector<uint16_t> values = {100, 200, 300};
-bool success = master.WriteMultipleRegisters(1, 0, values);
+auto written = master.WriteMultipleRegisters(1, 0, values);
+
+auto coils = master.ReadCoils(1, 0, 8);                    // Result<std::vector<bool>>
+
+// Anything the typed calls do not offer, such as a vendor's function code: send the PDU, get the response PDU
+const uint8_t pdu[] = {0x41, 0x01, 0x02};
+auto response = master.Execute(supermb::core::Request::Pdu(1, pdu));
 ```
 
-### Using as a Master/Client (TCP)
+A call waits in the transport for at most the timeout and returns as soon as the response is there; nothing sleeps. `examples/example_master.cpp` is a complete program.
+
+### Slave (server)
 
 ```cpp
-#include "super_modbus/tcp/tcp_master.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
+#include "super_modbus/tcp/tcp_slave.hpp"    // or rtu/rtu_slave.hpp, ascii/ascii_slave.hpp
 
-// Create a transport (implement your own ByteTransport for TCP sockets)
-supermb::MemoryTransport transport;  // For testing; use your own TCP transport in production
-supermb::TcpMaster master(transport);
+supermb::TcpSlave slave(1);           // unit id 1
 
-// Read holding registers from unit ID 1
-auto registers = master.ReadHoldingRegisters(1, 0, 10);
-if (registers.has_value()) {
-    for (uint16_t value : *registers) {
-        // Process register value
-    }
+// What it serves
+slave.AddHoldingRegisters({0, 100});  // addresses 0-99
+slave.AddInputRegisters({0, 50});
+slave.AddCoils({0, 16});
+slave.SetInputRegister(0, 215);       // your application updates the values
+
+// Serve requests. In a thread of its own, wait in the transport: no sleep needed
+while (running) {
+    slave.Poll(transport, 100);       // serves a request the moment it arrives, or returns after 100 ms
 }
 
-// Write a single register
-bool success = master.WriteSingleRegister(1, 0, 42);
-```
-
-`examples/tcp_transport.hpp` has a socket transport for Linux, and `examples/example_master.cpp` is a complete program.
-
-### Using as a Slave/Server (RTU)
-
-```cpp
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/rtu/rtu_frame.hpp"
-
-// Create a slave device
-supermb::RtuSlave slave(1);  // Slave ID = 1
-
-// Add register ranges
-slave.AddHoldingRegisters({0, 100});  // Addresses 0-99
-slave.AddInputRegisters({0, 50});     // Addresses 0-49
-
-// Process incoming request (from decoded frame)
-auto request = supermb::RtuFrame::DecodeRequest(frame_bytes);
-if (request.has_value()) {
-    auto response = slave.Process(*request);
-    auto response_frame = supermb::RtuFrame::EncodeResponse(response);
-    // Send response_frame to transport
-}
-```
-
-### Using as a Slave/Server (TCP)
-
-```cpp
-#include "super_modbus/tcp/tcp_slave.hpp"
-#include "super_modbus/tcp/tcp_frame.hpp"
-
-// Create a slave device
-supermb::TcpSlave slave(1);  // Unit ID = 1
-
-// Add register ranges
-slave.AddHoldingRegisters({0, 100});  // Addresses 0-99
-slave.AddInputRegisters({0, 50});     // Addresses 0-49
-
-// Process incoming request (from decoded frame)
-auto request = supermb::TcpFrame::DecodeRequest(frame_bytes);
-if (request.has_value()) {
-    auto response = slave.Process(*request);
-    auto response_frame = supermb::TcpFrame::EncodeResponse(response);
-    // Send response_frame to transport
-}
-
-// Or use polling for automatic frame processing
-slave.Poll(transport);       // serves a request if one is waiting; returns at once if not
-slave.Poll(transport, 100);  // waits up to 100 ms for one: no sleep needed in the loop around it
+// Or from a loop that has other work to do: returns at once if no request is waiting
+slave.Poll(transport);
 ```
 
 Unit ids over TCP: a TCP slave answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". Call `slave.SetAcceptAnyUnitId(true)` to answer every unit id. (On a serial line, unit 0 is a broadcast: the request is executed and never answered.)
 
-Raw requests and responses: `master.SendRequest()` returns a response whose `IsException()` says whether the device refused, with the reason in `GetExceptionCode()` (`ExceptionCode::kNone` on success).
+If requests reach you some other way than through a `ByteTransport`, `slave.ProcessPdu(request_pdu)` executes a request PDU and returns the response PDU. To serve your application's own data rather than the slave's register storage, or to stay out of blocking calls altogether, use `core::ServerSession` with your own `core::DataModel` ([portable core](#portable-core)).
+
+Threads: masters and slaves are not synchronized. Use a master from one thread at a time. If one thread serves a slave while another updates its values, guard both with one mutex.
 
 To include everything at once: `#include "super_modbus/super_modbus.hpp"`.
 
@@ -410,7 +363,7 @@ make
 
 ### Unit Tests
 
-The test suite has 650+ tests and runs in a few seconds:
+The test suite has 400+ tests and runs in a few seconds:
 
 - `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
@@ -426,7 +379,7 @@ ctest --output-on-failure
 
 ### Fuzzing
 
-`fuzz/` has libFuzzer targets for everything that parses bytes from the wire: the server side of the core (`fuzz_server`), the client side (`fuzz_client`), and the frame and request classes (`fuzz_frames`). They run with AddressSanitizer and UndefinedBehaviorSanitizer and need Clang:
+`fuzz/` has libFuzzer targets for everything that parses bytes from the wire: the server side of the core (`fuzz_server`), the client (`fuzz_event_client`), the response parsers (`fuzz_parsers`), and the blocking masters and slaves (`fuzz_blocking`). They run with AddressSanitizer and UndefinedBehaviorSanitizer and need Clang:
 
 ```bash
 CC=clang CXX=clang++ cmake -S . -B build-fuzz -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF

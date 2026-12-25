@@ -107,7 +107,7 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     EXPECT_EQ(master.ReadWriteMultipleRegisters(1, 0, 2, 1, std::array<uint16_t, 1>{77}),
               (std::vector<uint16_t>{0x12FE, 77}));
     EXPECT_EQ(master.ReadExceptionStatus(1), 0);
-    EXPECT_EQ(master.Diagnostics(1, 0, std::array<uint8_t, 2>{0xA5, 0x37}), (std::vector<uint8_t>{0, 0, 0xA5, 0x37}));
+    EXPECT_EQ(master.Diagnostics(1, 0, std::array<uint8_t, 2>{0xA5, 0x37}), (std::vector<uint8_t>{0xA5, 0x37}));
     EXPECT_EQ(master.GetComEventCounter(1), std::make_pair(uint8_t{0}, uint16_t{10}));
     EXPECT_EQ(master.ReportSlaveID(1), (std::vector<uint8_t>{1, 0xFF}));
     EXPECT_TRUE(master.GetComEventLog(1).has_value());
@@ -117,8 +117,9 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> files{{4, 1, {1, 2}}, {3, 9, {3}}};
     EXPECT_TRUE(master.WriteFileRecord(1, files));
     const std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> wanted{{4, 1, 2}, {3, 9, 1}};
-    EXPECT_EQ(master.ReadFileRecord(1, wanted), (FileRecordMap{{{4, 1}, {1, 2}}, {{3, 9}, {3}}}));
-    EXPECT_EQ(master.GetLastStatus(), core::Status::kOk);
+    const auto records = master.ReadFileRecord(1, wanted);
+    EXPECT_EQ(records, (FileRecordMap{{{4, 1}, {1, 2}}, {{3, 9}, {3}}}));
+    EXPECT_EQ(records.status(), core::Status::kOk);
   }
 }
 
@@ -126,18 +127,10 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
   typename TestFixture::Link source(1000);
   source.master_port.on_starved = nullptr;
   Queue requests;
+  source.master.SetTimeout(1);
   for (uint16_t i = 0; i < 3; ++i) {
     // Capture each request by letting it time out unanswered
-    if constexpr (std::is_same_v<typename TypeParam::Master, TcpMaster>) {
-      TcpRequest request{{static_cast<uint16_t>(i), 1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
-      (void)source.master.SendRequest(request, 1);
-    } else {
-      RtuRequest request{{1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
-      (void)source.master.SendRequest(request, 1);
-    }
-    EXPECT_EQ(source.master.GetLastStatus(), core::Status::kTimeout);
+    EXPECT_EQ(source.master.WriteSingleRegister(1, i, static_cast<uint16_t>(i + 100)).status(), core::Status::kTimeout);
   }
   // All three arrived in one burst
   EXPECT_TRUE(source.slave.Poll(source.slave_port));
@@ -151,17 +144,18 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
 
 TYPED_TEST(FacadeIo, FailuresAreExplained) {
   typename TestFixture::Link link(1000);
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(1, 500, 1).has_value());
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kException);
-  EXPECT_EQ(link.master.GetLastException(), ExceptionCode::kIllegalDataAddress);
+  const auto refused = link.master.ReadHoldingRegisters(1, 500, 1);
+  EXPECT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.status(), core::Status::kException);
+  EXPECT_EQ(refused.exception(), ExceptionCode::kIllegalDataAddress);
 
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(1, 0, 126).has_value());
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kInvalidArgument);
-  EXPECT_EQ(link.master.GetLastException(), ExceptionCode::kNone);
+  const auto invalid = link.master.ReadHoldingRegisters(1, 0, 126);
+  EXPECT_FALSE(invalid.has_value());
+  EXPECT_EQ(invalid.status(), core::Status::kInvalidArgument);
+  EXPECT_EQ(invalid.exception(), ExceptionCode::kNone);
 
   link.master.SetTimeout(20);
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(9, 0, 1).has_value());  // nobody there
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kTimeout);
+  EXPECT_EQ(link.master.ReadHoldingRegisters(9, 0, 1).status(), core::Status::kTimeout);  // nobody there
 }
 
 TYPED_TEST(FacadeIo, UnitZero) {
@@ -193,8 +187,10 @@ TEST(FacadeIoRtu, AcknowledgeExceptionIsNotSuccess) {
   const uint8_t pdu[]{0x86, 0x05};
   const size_t size = core::RtuFraming::Encode(core::Adu(1, 0, pdu), frame);
   to_master.assign(frame, frame + size);
-  EXPECT_FALSE(master.WriteSingleRegister(1, 0, 1));
-  EXPECT_EQ(master.GetLastException(), ExceptionCode::kAcknowledge);
+  const auto result = master.WriteSingleRegister(1, 0, 1);
+  EXPECT_FALSE(result);
+  EXPECT_EQ(result.status(), core::Status::kException);
+  EXPECT_EQ(result.exception(), ExceptionCode::kAcknowledge);
 }
 
 TEST(FacadeIoRtu, RecoversFromNoiseBeforeARequest) {

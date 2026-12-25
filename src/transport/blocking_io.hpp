@@ -4,7 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include "core/client.hpp"
+#include "core/event_client.hpp"
 #include "core/server.hpp"
 #include "transport/byte_transport.hpp"
 
@@ -99,32 +99,57 @@ bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, B
   return true;
 }
 
-/** @brief Send a request and wait for its outcome. */
-template <typename Framing>
-core::Status Exchange(core::ClientSession<Framing> &client, ByteTransport &transport, const core::Adu &request,
-                      uint32_t timeout_ms) {
+/**
+ * @brief Send a request and wait for how it ends.
+ *
+ * The client outlives the call: over TCP that keeps the stream in step when the response to a request that timed out
+ * arrives during a later one (it is recognized by its transaction id and dropped).
+ *
+ * @return The reply; its views are valid until the client is used again
+ */
+template <typename Framing, size_t MaxPending>
+core::Reply Exchange(core::Client<Framing, MaxPending> &client, ByteTransport &transport, const core::Request &request,
+                     uint32_t timeout_ms) {
   std::array<uint8_t, Framing::kMaxAduSize> buffer{};
-  const uint32_t start = NowMs();
-  const size_t size = client.Begin(request, buffer, start, timeout_ms);
-  if (size == 0) {
-    return core::Status::kInvalidArgument;
+  core::Reply reply;
+  client.SetTimeout(timeout_ms);
+  const core::Started started = client.Start(request, buffer, NowMs());
+  if (started.status != core::Status::kPending) {
+    reply.status = started.status;
+    return reply;
   }
-  if (transport.Write(core::ByteView(buffer.data(), size)) != static_cast<int>(size) || !transport.Flush()) {
-    return core::Status::kTransportError;
+  if (transport.Write(core::ByteView(buffer.data(), started.size)) != static_cast<int>(started.size) ||
+      !transport.Flush()) {
+    client.Abort(core::Status::kTransportError);
   }
-  core::Status status = client.GetStatus();
-  while (status == core::Status::kPending) {
-    // Once the time is up nothing more is read, and the client finds that out from the clock
-    const uint32_t wait_ms = Remaining(start, timeout_ms);
-    const size_t wanted = std::min(client.BytesWanted(), buffer.size());
-    const int count = wait_ms == 0 ? 0 : transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
-    if (count < 0) {
-      return core::Status::kTransportError;
+  for (;;) {
+    // Wait in the transport until bytes arrive or the request times out; a request that is already over (a
+    // broadcast, an abort) is due at once
+    uint32_t wait_ms = kWaitForever;
+    (void)client.NextTimeout(NowMs(), wait_ms);
+    int count = 0;
+    if (wait_ms != 0) {
+      const size_t wanted = std::min(client.BytesWanted(), buffer.size());
+      count = transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
+      if (count < 0) {
+        client.Abort(core::Status::kTransportError);
+        count = 0;
+      }
     }
     core::ByteView received(buffer.data(), static_cast<size_t>(count));
-    status = client.Poll(received, NowMs());
+    if (client.Poll(received, NowMs(), reply)) {
+      if (reply.status == core::Status::kFramingError) {
+        // What arrived is not Modbus. Throw away what else has already arrived with it, so that the next request
+        // starts on a clean stream. This is the only place input is discarded: a request that succeeds costs no
+        // extra read. The amount is bounded, so a peer that never stops sending cannot hold the caller here.
+        std::array<uint8_t, 256> discarded{};
+        for (int i = 0; i < 16 && transport.Read(core::ByteSpan(discarded.data(), discarded.size()), 0) > 0; ++i) {
+        }
+        client.Reset();
+      }
+      return reply;
+    }
   }
-  return status;
 }
 
 }  // namespace supermb::detail

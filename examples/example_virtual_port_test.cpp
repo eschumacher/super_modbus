@@ -79,7 +79,7 @@ void RunMaster(const std::string &port, int baud_rate, uint8_t slave_id) {
 
   // Write single register
   std::cout << "2. Writing register 0 = 1234...\n";
-  bool write_ok = master.WriteSingleRegister(slave_id, 0, 1234);
+  bool write_ok = master.WriteSingleRegister(slave_id, 0, 1234).ok();
   if (write_ok) {
     std::cout << "   Success!\n";
   } else {

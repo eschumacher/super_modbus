@@ -7,9 +7,6 @@ namespace core {
 template class ServerSession<RtuFraming>;
 template class ServerSession<AsciiFraming>;
 template class ServerSession<MbapFraming>;
-template class ClientSession<RtuFraming>;
-template class ClientSession<AsciiFraming>;
-template class ClientSession<MbapFraming>;
 template class Client<RtuFraming>;
 template class Client<AsciiFraming>;
 template class Client<MbapFraming>;

@@ -2,6 +2,7 @@
 #include "super_modbus/common/address_map.hpp"
 #include "super_modbus/common/address_span.hpp"
 #include "super_modbus/common/byte_helpers.hpp"
+#include "super_modbus/common/function_code.hpp"
 
 using supermb::AddressMap;
 using supermb::AddressSpan;
@@ -204,5 +205,14 @@ TEST(ByteHelpers, AllByteCombinations) {
       EXPECT_EQ(GetLowByte(static_cast<uint16_t>(value)), low_byte);
       EXPECT_EQ(GetHighByte(static_cast<uint16_t>(value)), high_byte);
     }
+  }
+}
+
+TEST(FunctionCodes, OnlyPlainWritesCanBeBroadcast) {
+  using supermb::FunctionCode;
+  using supermb::IsBroadcastableWrite;
+  for (int code = 0; code < 256; ++code) {
+    const bool expected = code == 0x05 || code == 0x06 || code == 0x0F || code == 0x10 || code == 0x15;
+    EXPECT_EQ(IsBroadcastableWrite(static_cast<FunctionCode>(code)), expected) << code;
   }
 }

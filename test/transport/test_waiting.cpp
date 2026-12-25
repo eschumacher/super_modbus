@@ -110,8 +110,7 @@ TYPED_TEST_SUITE(Waiting, Protocols);
 TYPED_TEST(Waiting, MasterWaitsInTheTransportUntilItsTimeout) {
   this->master.SetTimeout(30);
   const auto start = Clock::now();
-  EXPECT_FALSE(this->master.ReadHoldingRegisters(1, 0, 1).has_value());
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTimeout);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1).status(), Status::kTimeout);
   EXPECT_GE(MsSince(start), 29);  // the library counts whole milliseconds, so a wait can end up to one early
 
   // One wait for the whole timeout, not a series of short ones
@@ -126,8 +125,8 @@ TYPED_TEST(Waiting, MasterWaitsInTheTransportUntilItsTimeout) {
 
 TYPED_TEST(Waiting, MasterWithoutATimeoutWaitsForAsLongAsItTakes) {
   this->master.SetTimeout(0);
-  EXPECT_FALSE(this->master.ReadHoldingRegisters(1, 0, 1).has_value());
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTransportError);  // the test transport gives up, the master did not
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1).status(),
+            Status::kTransportError);  // the test transport gives up, the master did not
   EXPECT_EQ(this->transport.waits, std::vector<uint32_t>{kWaitForever});
 }
 
@@ -147,8 +146,7 @@ TYPED_TEST(Waiting, MasterDoesNotWaitOnAClosedConnection) {
   this->master.SetTimeout(10000);
   this->transport.closed = true;
   const auto start = Clock::now();
-  EXPECT_FALSE(this->master.ReadHoldingRegisters(1, 0, 1).has_value());
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTransportError);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1).status(), Status::kTransportError);
   EXPECT_LT(MsSince(start), 2000);
 }
 

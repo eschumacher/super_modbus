@@ -20,8 +20,8 @@ constexpr uint8_t kUnit = 1;
 /** @brief One master call with the request it must send and the responses it must and must not accept. */
 struct Operation {
   std::string name;
-  /** Makes the call. Returns whether it reported success; if so, also checks the value it returned. */
-  std::function<bool(MasterBase &)> call;
+  /** Makes the call. Returns how it ended; if it reported success, also checks the value it returned. */
+  std::function<Result<void>(MasterBase &)> call;
   Bytes request;
   Bytes response;
   /** Well-framed responses that do not answer the request. */
@@ -29,11 +29,11 @@ struct Operation {
 };
 
 template <typename T>
-bool Check(const std::optional<T> &actual, const T &expected) {
+Result<void> Check(const Result<T> &actual, const T &expected) {
   if (actual.has_value()) {
     EXPECT_EQ(*actual, expected);
   }
-  return actual.has_value();
+  return actual;
 }
 
 // Requests and responses are the examples of the Modbus Application Protocol Specification V1.1b3
@@ -94,7 +94,7 @@ const std::vector<Operation> &Operations() {
        {{0x07}, {0x07, 0x6D, 0x00}}},
       {"Diagnostics",
        [](MasterBase &m) {
-         return Check(m.Diagnostics(kUnit, 0, std::array<uint8_t, 2>{0xA5, 0x37}), Bytes{0x00, 0x00, 0xA5, 0x37});
+         return Check(m.Diagnostics(kUnit, 0, std::array<uint8_t, 2>{0xA5, 0x37}), Bytes{0xA5, 0x37});
        },
        {0x08, 0x00, 0x00, 0xA5, 0x37},
        {0x08, 0x00, 0x00, 0xA5, 0x37},
@@ -195,6 +195,16 @@ class Master : public ::testing::Test {
   void Reply(const Bytes &pdu, uint8_t unit_id = kUnit) {
     transport.replies.push_back(P::Frame(unit_id, next_transaction_id_++, pdu));
   }
+  /** @brief Answer the next request with this PDU in a frame that was damaged on the way. */
+  void ReplyDamaged(const Bytes &pdu) {
+    Bytes frame = P::Frame(kUnit, next_transaction_id_++, pdu);
+    if (P::kSerial) {
+      frame[frame.size() - 3] ^= 0x01;  // a bit error the checksum catches (for ASCII: a different valid digit)
+    } else {
+      frame[2] = 0x01;  // TCP has no checksum; a protocol id that is not Modbus
+    }
+    transport.replies.push_back(frame);
+  }
   void NoReply() {
     transport.replies.emplace_back();
     ++next_transaction_id_;
@@ -215,14 +225,6 @@ class Master : public ::testing::Test {
 using Protocols = ::testing::Types<Rtu, Ascii, Tcp>;
 TYPED_TEST_SUITE(Master, Protocols);
 
-template <typename MasterT>
-auto MakeRequest(MasterT & /*master*/, uint8_t unit_id, FunctionCode function_code) {
-  return RtuRequest({unit_id, function_code});
-}
-auto MakeRequest(TcpMaster & /*master*/, uint8_t unit_id, FunctionCode function_code) {
-  return TcpRequest({1, unit_id, function_code});
-}
-
 }  // namespace
 
 TYPED_TEST(Master, SendsTheRequestAndReturnsTheResponse) {
@@ -232,9 +234,10 @@ TYPED_TEST(Master, SendsTheRequestAndReturnsTheResponse) {
     typename TypeParam::Master master(transport);
     transport.replies.push_back(TypeParam::Frame(kUnit, 1, operation.response));
 
-    EXPECT_TRUE(operation.call(master));
-    EXPECT_EQ(master.GetLastStatus(), Status::kOk);
-    EXPECT_EQ(master.GetLastException(), ExceptionCode::kNone);
+    const Result<void> result = operation.call(master);
+    EXPECT_TRUE(result);
+    EXPECT_EQ(result.status(), Status::kOk);
+    EXPECT_EQ(result.exception(), ExceptionCode::kNone);
 
     ASSERT_EQ(transport.written.size(), 1U);
     const auto sent = TypeParam::Unframe(transport.written[0], core::Direction::kRequest);
@@ -255,9 +258,10 @@ TYPED_TEST(Master, ReportsDeviceExceptions) {
       const Bytes exception{static_cast<uint8_t>(operation.request[0] | 0x80), static_cast<uint8_t>(code)};
       transport.replies.push_back(TypeParam::Frame(kUnit, 1, exception));
 
-      EXPECT_FALSE(operation.call(master));
-      EXPECT_EQ(master.GetLastStatus(), Status::kException);
-      EXPECT_EQ(master.GetLastException(), code);
+      const Result<void> result = operation.call(master);
+      EXPECT_FALSE(result);
+      EXPECT_EQ(result.status(), Status::kException);
+      EXPECT_EQ(result.exception(), code);
     }
   }
 }
@@ -268,8 +272,7 @@ TYPED_TEST(Master, TimesOutWithoutAResponse) {
     ScriptedTransport transport;
     typename TypeParam::Master master(transport);
     master.SetTimeout(5);
-    EXPECT_FALSE(operation.call(master));
-    EXPECT_EQ(master.GetLastStatus(), Status::kTimeout);
+    EXPECT_EQ(operation.call(master).status(), Status::kTimeout);
     EXPECT_EQ(transport.written.size(), 1U);
   }
 }
@@ -283,8 +286,9 @@ TYPED_TEST(Master, RejectsResponsesThatDoNotAnswerTheRequest) {
       master.SetTimeout(5);
       transport.replies.push_back(TypeParam::Frame(kUnit, 1, response));
 
-      EXPECT_FALSE(operation.call(master));
-      const Status status = master.GetLastStatus();
+      const Result<void> result = operation.call(master);
+      EXPECT_FALSE(result);
+      const Status status = result.status();
       if (std::is_same_v<TypeParam, Rtu>) {
         // RTU frames have no length field: a response shorter than its function code implies never completes
         EXPECT_TRUE(status == Status::kMalformedResponse || status == Status::kTimeout) << static_cast<int>(status);
@@ -303,36 +307,33 @@ TYPED_TEST(Master, RefusesArgumentsTheProtocolCannotExpress) {
   const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> no_writes;
   const std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> long_read{{1, 0, 126}};
   const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> long_write{{1, 0, registers}};
-  const std::vector<std::function<bool()>> calls{
-      [&] { return m.ReadHoldingRegisters(kUnit, 0, 0).has_value(); },
-      [&] { return m.ReadHoldingRegisters(kUnit, 0, 126).has_value(); },
-      [&] { return m.ReadHoldingRegisters(kUnit, 0xFFFF, 2).has_value(); },
-      [&] { return m.ReadInputRegisters(kUnit, 0, 126).has_value(); },
-      [&] { return m.ReadCoils(kUnit, 0, 0).has_value(); },
-      [&] { return m.ReadCoils(kUnit, 0, 2001).has_value(); },
-      [&] { return m.ReadDiscreteInputs(kUnit, 0, 2001).has_value(); },
+  const std::vector<std::function<Result<void>()>> calls{
+      [&] { return m.ReadHoldingRegisters(kUnit, 0, 0); },
+      [&] { return m.ReadHoldingRegisters(kUnit, 0, 126); },
+      [&] { return m.ReadHoldingRegisters(kUnit, 0xFFFF, 2); },
+      [&] { return m.ReadInputRegisters(kUnit, 0, 126); },
+      [&] { return m.ReadCoils(kUnit, 0, 0); },
+      [&] { return m.ReadCoils(kUnit, 0, 2001); },
+      [&] { return m.ReadDiscreteInputs(kUnit, 0, 2001); },
       [&] { return m.WriteMultipleRegisters(kUnit, 0, supermb::core::Span<const uint16_t>()); },
       [&] { return m.WriteMultipleRegisters(kUnit, 0, supermb::core::Span<const uint16_t>(registers).First(124)); },
       [&] { return m.WriteMultipleCoils(kUnit, 0, supermb::core::Span<const bool>()); },
       [&] { return m.WriteMultipleCoils(kUnit, 0, supermb::core::Span<const bool>(coils).First(1969)); },
       [&] {
-        return m.ReadWriteMultipleRegisters(kUnit, 0, 126, 0, supermb::core::Span<const uint16_t>(registers).First(1))
-            .has_value();
+        return m.ReadWriteMultipleRegisters(kUnit, 0, 126, 0, supermb::core::Span<const uint16_t>(registers).First(1));
       },
       [&] {
-        return m.ReadWriteMultipleRegisters(kUnit, 0, 1, 0, supermb::core::Span<const uint16_t>(registers).First(122))
-            .has_value();
+        return m.ReadWriteMultipleRegisters(kUnit, 0, 1, 0, supermb::core::Span<const uint16_t>(registers).First(122));
       },
-      [&] { return m.ReadFileRecord(kUnit, no_reads).has_value(); },
-      [&] { return m.ReadFileRecord(kUnit, long_read).has_value(); },
+      [&] { return m.ReadFileRecord(kUnit, no_reads); },
+      [&] { return m.ReadFileRecord(kUnit, long_read); },
       [&] { return m.WriteFileRecord(kUnit, no_writes); },
       [&] { return m.WriteFileRecord(kUnit, long_write); },
-      [&] { return m.Diagnostics(kUnit, 0, Bytes(300)).has_value(); },
+      [&] { return m.Diagnostics(kUnit, 0, Bytes(300)); },
   };
   for (size_t i = 0; i < calls.size(); ++i) {
     SCOPED_TRACE(i);
-    EXPECT_FALSE(calls[i]());
-    EXPECT_EQ(m.GetLastStatus(), Status::kInvalidArgument);
+    EXPECT_EQ(calls[i]().status(), Status::kInvalidArgument);
   }
   EXPECT_TRUE(this->transport.written.empty());
 }
@@ -353,25 +354,35 @@ TYPED_TEST(Master, AcceptsTheLargestRequests) {
 
 TYPED_TEST(Master, TransportFailuresAreReported) {
   this->transport.fail_write = true;
-  EXPECT_FALSE(this->master.WriteSingleRegister(kUnit, 0, 1));
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTransportError);
+  EXPECT_EQ(this->master.WriteSingleRegister(kUnit, 0, 1).status(), Status::kTransportError);
 
   this->transport.fail_write = false;
   this->transport.fail_flush = true;
-  EXPECT_FALSE(this->master.ReadHoldingRegisters(kUnit, 0, 1).has_value());
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTransportError);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(kUnit, 0, 1).status(), Status::kTransportError);
 }
 
-TYPED_TEST(Master, SkipsFramesFromOtherUnits) {
-  Bytes stream = TypeParam::Frame(2, 1, {0x03, 0x02, 0xBA, 0xD0});
+TYPED_TEST(Master, SkipsResponsesToSomethingElse) {
+  // A response is known by its unit id on a serial line, where other devices' answers pass by, and by its
+  // transaction id over TCP
+  const Bytes other = TypeParam::kSerial ? TypeParam::Frame(2, 0, {0x03, 0x02, 0xBA, 0xD0})
+                                         : TypeParam::Frame(kUnit, 0x7777, {0x03, 0x02, 0xBA, 0xD0});
+  Bytes stream = other;
   const Bytes own = TypeParam::Frame(kUnit, 1, {0x03, 0x02, 0x12, 0x34});
   stream.insert(stream.end(), own.begin(), own.end());
   this->transport.replies.push_back(stream);
   EXPECT_EQ(this->master.ReadHoldingRegisters(kUnit, 0, 1), std::vector<uint16_t>{0x1234});
 
-  this->Reply({0x03, 0x02, 0xBA, 0xD0}, 2);
-  EXPECT_FALSE(this->master.ReadHoldingRegisters(kUnit, 0, 1).has_value());
-  EXPECT_EQ(this->master.GetLastStatus(), Status::kTimeout);
+  this->transport.replies.push_back(other);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(kUnit, 0, 1).status(), Status::kTimeout);
+}
+
+TEST(MasterTcp, TheRightTransactionFromAnotherUnitIsMalformed) {
+  // The transaction id says this is the answer, so there is nothing better to wait for
+  ScriptedTransport transport;
+  TcpMaster master(transport);
+  master.SetTimeout(20);
+  transport.replies.push_back(Tcp::Frame(2, 1, {0x03, 0x02, 0xBA, 0xD0}));
+  EXPECT_EQ(master.ReadHoldingRegisters(kUnit, 0, 1).status(), Status::kMalformedResponse);
 }
 
 TYPED_TEST(Master, SurvivesResponsesArrivingByteByByte) {
@@ -399,14 +410,12 @@ TYPED_TEST(Master, RetriesLostResponsesOnly) {
   this->NoReply();
   this->NoReply();
   this->NoReply();
-  EXPECT_FALSE(m.ReadHoldingRegisters(kUnit, 0, 1).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kTimeout);
+  EXPECT_EQ(m.ReadHoldingRegisters(kUnit, 0, 1).status(), Status::kTimeout);
   EXPECT_EQ(this->transport.written.size(), 6U);
 
   // An exception is an answer: asking again would not change it
   this->Reply({0x83, 0x02});
-  EXPECT_FALSE(m.ReadHoldingRegisters(kUnit, 0, 1).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kException);
+  EXPECT_EQ(m.ReadHoldingRegisters(kUnit, 0, 1).status(), Status::kException);
   EXPECT_EQ(this->transport.written.size(), 7U);
 }
 
@@ -427,25 +436,41 @@ TYPED_TEST(Master, BroadcastsOnSerialLinesOnly) {
   if (TypeParam::kSerial) {
     // Nobody answers a broadcast, so there is nothing to wait for
     EXPECT_TRUE(this->master.WriteSingleRegister(0, 1, 3));
-    EXPECT_TRUE(this->master.WriteMultipleCoils(0, 1, std::array<bool, 2>{true, true}));
-    EXPECT_EQ(this->master.GetLastStatus(), Status::kOk);
+    EXPECT_EQ(this->master.WriteMultipleCoils(0, 1, std::array<bool, 2>{true, true}).status(), Status::kOk);
+    EXPECT_EQ(this->Sent(0).unit_id, 0);
+    EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x06, 0x00, 0x01, 0x00, 0x03}));
+    EXPECT_EQ(this->Sent(1).unit_id, 0);
+    EXPECT_EQ(this->Sent(1).pdu, (Bytes{0x0F, 0x00, 0x01, 0x00, 0x02, 0x01, 0x03}));
     // Reads cannot be broadcast, so an answer is expected and none comes
-    EXPECT_FALSE(this->master.ReadHoldingRegisters(0, 1, 1).has_value());
-    EXPECT_EQ(this->master.GetLastStatus(), Status::kTimeout);
+    EXPECT_EQ(this->master.ReadHoldingRegisters(0, 1, 1).status(), Status::kTimeout);
 
-    // The same with a request the caller built: there is a result, and it is not an exception
-    auto request = MakeRequest(this->master, 0, FunctionCode::kWriteSingleReg);
-    ASSERT_TRUE(request.SetWriteSingleRegisterData(1, 3));
-    const auto sent = this->master.SendRequest(request, 5);
+    // The same with a request the caller built: it succeeds, and there is no response to return
+    const Bytes pdu{0x06, 0x00, 0x01, 0x00, 0x03};
+    const auto sent = this->master.Execute(core::Request::Pdu(0, pdu));
     ASSERT_TRUE(sent.has_value());
-    EXPECT_FALSE(sent->IsException());
-    EXPECT_TRUE(sent->GetData().empty());
+    EXPECT_EQ(sent.status(), Status::kOk);
+    EXPECT_TRUE(sent->empty());
+
+    // Every write that changes nothing but the addressed data can be broadcast
+    EXPECT_TRUE(this->master.WriteMultipleRegisters(0, 0, std::array<uint16_t, 3>{100, 200, 300}));
+    EXPECT_EQ(this->Sent(4).unit_id, 0);
+    EXPECT_EQ(this->Sent(4).pdu, (Bytes{0x10, 0x00, 0x00, 0x00, 0x03, 0x06, 0x00, 0x64, 0x00, 0xC8, 0x01, 0x2C}));
+    EXPECT_TRUE(this->master.WriteSingleCoil(0, 0, true));
+    EXPECT_EQ(this->Sent(5).unit_id, 0);
+    EXPECT_EQ(this->Sent(5).pdu, (Bytes{0x05, 0x00, 0x00, 0xFF, 0x00}));
+    EXPECT_TRUE(this->master.WriteMultipleCoils(0, 0, std::array<bool, 4>{true, false, true, false}));
+    EXPECT_EQ(this->Sent(6).unit_id, 0);
+    EXPECT_EQ(this->Sent(6).pdu, (Bytes{0x0F, 0x00, 0x00, 0x00, 0x04, 0x01, 0x05}));
+    const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> records{{4, 7, {0x06AF, 0x04BE}}};
+    EXPECT_TRUE(this->master.WriteFileRecord(0, records));
+    EXPECT_EQ(this->Sent(7).unit_id, 0);
+    EXPECT_EQ(this->Sent(7).pdu, (Bytes{0x15, 0x0B, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 0x02, 0x06, 0xAF, 0x04, 0xBE}));
+    EXPECT_EQ(this->transport.written.size(), 8U);
   } else {
     // Over TCP, unit 0 is the device at the other end, and it answers
     this->Reply({0x06, 0x00, 0x01, 0x00, 0x03}, 0);
     EXPECT_TRUE(this->master.WriteSingleRegister(0, 1, 3));
-    EXPECT_FALSE(this->master.WriteSingleRegister(0, 1, 3));
-    EXPECT_EQ(this->master.GetLastStatus(), Status::kTimeout);
+    EXPECT_EQ(this->master.WriteSingleRegister(0, 1, 3).status(), Status::kTimeout);
   }
 }
 
@@ -478,17 +503,16 @@ TYPED_TEST(Master, ReadsAndWritesFloats) {
   EXPECT_TRUE(m.WriteFloats(kUnit, 10, supermb::core::Span<const float>()));
   EXPECT_EQ(this->transport.written.size(), 2U);
 
-  EXPECT_FALSE(m.ReadFloats(kUnit, 10, 0).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kInvalidArgument);
-  EXPECT_FALSE(m.ReadFloats(kUnit, 10, 63).has_value());  // 126 registers
-  EXPECT_EQ(m.GetLastStatus(), Status::kInvalidArgument);
+  EXPECT_EQ(m.ReadFloats(kUnit, 10, 0).status(), Status::kInvalidArgument);
+  EXPECT_EQ(m.ReadFloats(kUnit, 10, 63).status(), Status::kInvalidArgument);  // 126 registers
 
   this->NoReply();
-  EXPECT_FALSE(m.ReadFloats(kUnit, 10, 1).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kTimeout);
+  EXPECT_EQ(m.ReadFloats(kUnit, 10, 1).status(), Status::kTimeout);
   this->Reply({0x83, 0x02});
-  EXPECT_FALSE(m.ReadFloats(kUnit, 10, 1).has_value());
-  EXPECT_EQ(m.GetLastException(), ExceptionCode::kIllegalDataAddress);
+  const auto refused = m.ReadFloats(kUnit, 10, 1);
+  EXPECT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.status(), Status::kException);
+  EXPECT_EQ(refused.exception(), ExceptionCode::kIllegalDataAddress);
 }
 
 TYPED_TEST(Master, FloatWordAndByteOrder) {
@@ -514,8 +538,7 @@ TYPED_TEST(Master, FloatCountCanMeanRegisters) {
   EXPECT_EQ(master.ReadFloats(kUnit, 10, 4), (std::vector<float>{1.0F, -2.5F}));
   EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x03, 0x00, 0x0A, 0x00, 0x04}));
 
-  EXPECT_FALSE(master.ReadFloats(kUnit, 10, 1).has_value());  // half a float
-  EXPECT_EQ(master.GetLastStatus(), Status::kInvalidArgument);
+  EXPECT_EQ(master.ReadFloats(kUnit, 10, 1).status(), Status::kInvalidArgument);  // half a float
 }
 
 TYPED_TEST(Master, FloatRangeIsEnforcedBeforeSending) {
@@ -530,8 +553,7 @@ TYPED_TEST(Master, FloatRangeIsEnforcedBeforeSending) {
   EXPECT_FALSE(master.ReadFloats(kUnit, 102, 2).has_value());  // runs past the end
   EXPECT_FALSE(master.ReadFloats(kUnit, 104, 1).has_value());  // starts after
   EXPECT_FALSE(master.WriteFloats(kUnit, 98, two));
-  EXPECT_FALSE(master.WriteFloats(kUnit, 100, three));
-  EXPECT_EQ(master.GetLastStatus(), Status::kInvalidArgument);
+  EXPECT_EQ(master.WriteFloats(kUnit, 100, three).status(), Status::kInvalidArgument);
   EXPECT_TRUE(this->transport.written.empty());
 
   this->Reply({0x10, 0x00, 0x64, 0x00, 0x04});
@@ -540,102 +562,133 @@ TYPED_TEST(Master, FloatRangeIsEnforcedBeforeSending) {
   EXPECT_EQ(master.ReadFloats(kUnit, 102, 1), std::vector<float>{2.0F});
 }
 
+TYPED_TEST(Master, DamagedResponsesAreNotAccepted) {
+  this->ReplyDamaged({0x03, 0x02, 0x12, 0x34});
+  const auto damaged = this->master.ReadHoldingRegisters(kUnit, 0, 1);
+  EXPECT_FALSE(damaged.has_value());
+  // On a serial line the frame is dropped and nothing else arrives; a TCP stream that is not Modbus has failed
+  EXPECT_EQ(damaged.status(), TypeParam::kSerial ? Status::kTimeout : Status::kFramingError);
+
+  // The damage does not outlast the exchange
+  this->Reply({0x03, 0x02, 0x12, 0x34});
+  EXPECT_EQ(this->master.ReadHoldingRegisters(kUnit, 0, 1), std::vector<uint16_t>{0x1234});
+}
+
+TYPED_TEST(Master, CoilCountsThatFillWholeBytes) {
+  this->Reply({0x01, 0x01, 0xAA});
+  EXPECT_EQ(this->master.ReadCoils(kUnit, 0, 8),
+            (std::vector<bool>{false, true, false, true, false, true, false, true}));
+  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x01, 0x00, 0x00, 0x00, 0x08}));
+
+  this->Reply({0x0F, 0x00, 0x00, 0x00, 0x08});
+  EXPECT_TRUE(this->master.WriteMultipleCoils(kUnit, 0,
+                                              std::array<bool, 8>{true, false, true, false, true, false, true, false}));
+  EXPECT_EQ(this->Sent(1).pdu, (Bytes{0x0F, 0x00, 0x00, 0x00, 0x08, 0x01, 0x55}));
+}
+
+TYPED_TEST(Master, WritesACoilOff) {
+  this->Reply({0x05, 0x00, 0x0A, 0x00, 0x00});
+  EXPECT_TRUE(this->master.WriteSingleCoil(kUnit, 10, false));
+  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x05, 0x00, 0x0A, 0x00, 0x00}));
+}
+
+TYPED_TEST(Master, FileRecordRequestsUpToTheLargestPdu) {
+  // Reading: 35 records fit in a request (byte count 245), 36 do not
+  std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> reads;
+  Bytes response{0x14, 140};
+  for (uint16_t record = 0; record < 35; ++record) {
+    reads.emplace_back(uint16_t{1}, record, uint16_t{1});
+    response.insert(response.end(), {0x03, 0x06, 0x00, static_cast<uint8_t>(record)});
+  }
+  this->Reply(response);
+  const auto records = this->master.ReadFileRecord(kUnit, reads);
+  ASSERT_TRUE(records.has_value());
+  EXPECT_EQ(records->size(), 35U);
+  EXPECT_EQ(records->at({1, 34}), std::vector<uint16_t>{34});
+  EXPECT_EQ(this->Sent(0).pdu.size(), 247U);
+  EXPECT_EQ(this->Sent(0).pdu[1], 245);
+
+  reads.emplace_back(uint16_t{1}, uint16_t{35}, uint16_t{1});
+  EXPECT_EQ(this->master.ReadFileRecord(kUnit, reads).status(), Status::kInvalidArgument);
+
+  // Writing: a record of 122 registers makes a PDU of 253 bytes, the largest there is; 123 do not fit
+  Bytes request{0x15, 251, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 122};
+  request.resize(253, 0x00);
+  this->Reply(request);
+  const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> fits{{4, 7, std::vector<uint16_t>(122)}};
+  EXPECT_TRUE(this->master.WriteFileRecord(kUnit, fits));
+  EXPECT_EQ(this->Sent(1).pdu, request);
+
+  const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> too_long{{4, 7, std::vector<uint16_t>(123)}};
+  EXPECT_EQ(this->master.WriteFileRecord(kUnit, too_long).status(), Status::kInvalidArgument);
+  EXPECT_EQ(this->transport.written.size(), 2U);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// SendRequest() and ReceiveResponse(): requests the caller builds
+// Execute(): requests the caller builds
 // ---------------------------------------------------------------------------------------------------------------------
 
-TYPED_TEST(Master, SendRequestReturnsResponsesAndExceptions) {
+TYPED_TEST(Master, ExecuteReturnsResponsesAndExceptions) {
   auto &m = this->master;
-  auto request = MakeRequest(m, kUnit, FunctionCode::kReadHR);
-  ASSERT_TRUE(request.SetAddressSpan({0x6B, 3}));
+  const Bytes pdu{0x03, 0x00, 0x6B, 0x00, 0x03};
+  const core::Request request = core::Request::Pdu(kUnit, pdu);
 
-  this->transport.replies.push_back(TypeParam::Frame(kUnit, 1, {0x03, 0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64}));
-  auto response = m.SendRequest(request, 20);
+  this->Reply({0x03, 0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64});
+  auto response = m.Execute(request);
   ASSERT_TRUE(response.has_value());
-  EXPECT_FALSE(response->IsException());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kNone);
-  EXPECT_EQ(response->GetFunctionCode(), FunctionCode::kReadHR);
-  EXPECT_EQ(response->GetData(), (Bytes{0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64}));
-  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x03, 0x00, 0x6B, 0x00, 0x03}));
+  EXPECT_EQ(response.status(), Status::kOk);
+  EXPECT_EQ(response.exception(), ExceptionCode::kNone);
+  EXPECT_EQ(*response, (Bytes{0x03, 0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64}));
+  EXPECT_EQ(this->Sent(0).pdu, pdu);
 
-  this->transport.replies.push_back(TypeParam::Frame(kUnit, 1, {0x83, 0x05}));
-  response = m.SendRequest(request, 20);
-  ASSERT_TRUE(response.has_value());
-  EXPECT_TRUE(response->IsException());
-  EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
-  EXPECT_EQ(m.GetLastStatus(), Status::kException);
+  this->Reply({0x83, 0x05});
+  response = m.Execute(request);
+  EXPECT_FALSE(response.has_value());
+  EXPECT_EQ(response.status(), Status::kException);
+  EXPECT_EQ(response.exception(), ExceptionCode::kAcknowledge);
 
-  EXPECT_FALSE(m.SendRequest(request, 5).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kTimeout);
+  m.SetTimeout(5);
+  EXPECT_EQ(m.Execute(request).status(), Status::kTimeout);
 
   this->transport.fail_write = true;
-  EXPECT_FALSE(m.SendRequest(request, 5).has_value());
-  EXPECT_EQ(m.GetLastStatus(), Status::kTransportError);
+  EXPECT_EQ(m.Execute(request).status(), Status::kTransportError);
 }
 
-TYPED_TEST(Master, SendRequestHandlesUnknownFunctionCodes) {
-  auto request = MakeRequest(this->master, kUnit, static_cast<FunctionCode>(0x41));
-  request.SetRawData(Bytes{0x01, 0x02});
-  this->transport.replies.push_back(TypeParam::Frame(kUnit, 1, {0x41, 0x09, 0x08, 0x07}));
-  const auto response = this->master.SendRequest(request, 20);
+TYPED_TEST(Master, ExecuteHandlesUnknownFunctionCodes) {
+  const Bytes pdu{0x41, 0x01, 0x02};
+  this->Reply({0x41, 0x09, 0x08, 0x07});
+  const auto response = this->master.Execute(core::Request::Pdu(kUnit, pdu));
   ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetData(), (Bytes{0x09, 0x08, 0x07}));
-  EXPECT_EQ(this->Sent(0).pdu, (Bytes{0x41, 0x01, 0x02}));
+  EXPECT_EQ(*response, (Bytes{0x41, 0x09, 0x08, 0x07}));
+  EXPECT_EQ(this->Sent(0).pdu, pdu);
 }
 
-TEST(MasterRtu, ReceiveResponseChecksTheSlaveId) {
-  ScriptedTransport transport;
-  RtuMaster master(transport);
-  transport.Receive(Rtu::Frame(kUnit, 0, {0x07, 0x6D}));
-  auto response = master.ReceiveResponse(kUnit, 20);
-  ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetSlaveId(), kUnit);
-  EXPECT_EQ(response->GetData(), Bytes{0x6D});
-
-  transport.Receive(Rtu::Frame(2, 0, {0x07, 0x6D}));
-  EXPECT_FALSE(master.ReceiveResponse(kUnit, 20).has_value());
-
-  Bytes corrupt = Rtu::Frame(kUnit, 0, {0x07, 0x6D});
-  corrupt.back() ^= 0xFF;
-  transport.Receive(corrupt);
-  EXPECT_FALSE(master.ReceiveResponse(kUnit, 5).has_value());
-  EXPECT_FALSE(master.ReceiveResponse(kUnit, 5).has_value());  // and with nothing to read at all
-}
-
-TEST(MasterTcp, ReceiveResponseChecksTheTransactionId) {
-  ScriptedTransport transport;
-  TcpMaster master(transport);
-  transport.Receive(Tcp::Frame(kUnit, 9, {0x07, 0x6D}));
-  auto response = master.ReceiveResponse(9, 20);
-  ASSERT_TRUE(response.has_value());
-  EXPECT_EQ(response->GetTransactionId(), 9);
-  EXPECT_EQ(response->GetUnitId(), kUnit);
-
-  transport.Receive(Tcp::Frame(kUnit, 8, {0x07, 0x6D}));
-  EXPECT_FALSE(master.ReceiveResponse(9, 20).has_value());
-
-  // Data that is already there is returned even with a timeout of 0, which otherwise waits forever
-  transport.Receive(Tcp::Frame(kUnit, 9, {0x07, 0x6D}));
-  EXPECT_TRUE(master.ReceiveResponse(9, 0).has_value());
-
-  transport.Receive({0x00, 0x09, 0x00, 0x01, 0x00, 0x03, 0x01, 0x07, 0x6D});  // protocol id is not Modbus
-  EXPECT_FALSE(master.ReceiveResponse(9, 5).has_value());
+TYPED_TEST(Master, ExecuteChecksTheResponseAsAsked) {
+  // A request built from bytes is only checked for its function code unless it says what to expect
+  const Bytes pdu{0x03, 0x00, 0x00, 0x00, 0x02};
+  this->Reply({0x03, 0x02, 0x00, 0x01});  // one register where two were asked for
+  EXPECT_EQ(this->master.Execute(core::Request::Pdu(kUnit, pdu)), (Bytes{0x03, 0x02, 0x00, 0x01}));
+  // A typed request is validated like the typed call, and returns the whole response PDU
+  this->Reply({0x03, 0x04, 0x00, 0x01, 0x00, 0x02});
+  EXPECT_EQ(this->master.Execute(core::Request::ReadHoldingRegisters(kUnit, 0, 2)),
+            (Bytes{0x03, 0x04, 0x00, 0x01, 0x00, 0x02}));
+  this->Reply({0x03, 0x02, 0x00, 0x01});
+  EXPECT_EQ(this->master.Execute(core::Request::ReadHoldingRegisters(kUnit, 0, 2)).status(),
+            Status::kMalformedResponse);
 }
 
 TEST(MasterTcp, NumbersItsTransactions) {
   ScriptedTransport transport;
   TcpMaster master(transport);
   master.SetTimeout(5);
-  EXPECT_EQ(master.GetNextTransactionId(), 1);
-  EXPECT_EQ(master.GetNextTransactionId(), 2);
   (void)master.ReadExceptionStatus(kUnit);
   (void)master.ReadExceptionStatus(kUnit);
-  EXPECT_EQ(Tcp::Unframe(transport.written[0], core::Direction::kRequest).transaction_id, 3);
-  EXPECT_EQ(Tcp::Unframe(transport.written[1], core::Direction::kRequest).transaction_id, 4);
+  EXPECT_EQ(Tcp::Unframe(transport.written[0], core::Direction::kRequest).transaction_id, 1);
+  EXPECT_EQ(Tcp::Unframe(transport.written[1], core::Direction::kRequest).transaction_id, 2);
 
   // A late answer to the request that timed out must not be taken for the answer to the next one
-  Bytes stream = Tcp::Frame(kUnit, 4, {0x07, 0xBA});
-  const Bytes current = Tcp::Frame(kUnit, 5, {0x07, 0x6D});
+  Bytes stream = Tcp::Frame(kUnit, 2, {0x07, 0xBA});
+  const Bytes current = Tcp::Frame(kUnit, 3, {0x07, 0x6D});
   stream.insert(stream.end(), current.begin(), current.end());
   transport.Receive(stream);
   EXPECT_EQ(master.ReadExceptionStatus(kUnit), uint8_t{0x6D});

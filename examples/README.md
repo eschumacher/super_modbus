@@ -18,7 +18,7 @@ These include nothing but `super_modbus/core/core.hpp`. The core does no I/O: yo
 
 ### `example_core.cpp`
 
-A client and a server talking through two byte buffers. The shortest complete tour of the core: a `DataModel`, a `ServerSession` and a `ClientSession`.
+A client and a server talking through two byte buffers. The shortest complete tour of the core: a `DataModel`, a `ServerSession` and a `Client`.
 
 ```bash
 ./build/example_core
@@ -114,5 +114,5 @@ Without hardware, `socat -d -d pty,raw,echo=0 pty,raw,echo=0` gives you two conn
 ## Notes
 
 - Register values are `uint16_t`, as on the wire. Cast to `int16_t` where a device defines a register as signed.
-- A master call that fails says why: `GetLastStatus()` (timeout, exception, malformed response, ...) and `GetLastException()`.
+- Every master call returns a `Result`: the value, or why there is none in `status()` (timeout, exception, malformed response, ...) and `exception()`.
 - Over TCP a server answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". `SetAcceptAnyUnitId(true)` answers every unit id. On a serial line, unit 0 is a broadcast: it is executed and never answered.

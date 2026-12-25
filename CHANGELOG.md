@@ -4,7 +4,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
-## [Unreleased]
+## [0.3.0] - not yet released
 
 ### Added
 
@@ -19,6 +19,8 @@ change the API; the "Changed" and "Removed" sections say how.
 - `slave.Poll(transport, wait_ms)`: wait up to `wait_ms` for a request, so a thread that serves requests needs no
   sleep
 - `PollingTransport`, for platforms that have nothing to wait on
+- `Result<T>` (`common/result.hpp`)
+- Thread-safety of masters and slaves is documented
 
 ### Changed
 
@@ -33,10 +35,38 @@ change the API; the "Changed" and "Removed" sections say how.
 - **Breaking: C++17 instead of C++20** for the blocking classes. Their interfaces take `core::Span<T>`,
   `core::ByteView` and `core::ByteSpan` where they took `std::span`; containers and arrays still convert
   implicitly, but `std::span` arguments do not.
+- **Breaking: master calls return a `Result`.** `Result<T>` holds the value or the reason there is none:
+  `if (result)`, `*result`, `result.status()`, `result.exception()`. Reads return `Result<std::vector<...>>` where
+  they returned `std::optional`, writes return `Result<void>` where they returned `bool` (so `bool ok = master.Write...`
+  needs `.ok()`). `GetLastStatus()` and `GetLastException()` are gone: a failure is reported by the call that failed.
+- **Breaking: one request type for every protocol.** `master.Execute(core::Request)` sends any request, typed
+  (`core::Request::ReadHoldingRegisters(...)`) or built from bytes (`core::Request::Pdu(unit_id, pdu)`), and returns
+  the response PDU. It replaces `SendRequest()` and `ReceiveResponse()`. A device exception is a failed `Result`
+  with status `kException`, as for the typed calls, where `SendRequest()` returned a response object.
+- **Breaking: `RtuMaster`, `AsciiMaster`, `TcpMaster`, `RtuSlave`, `AsciiSlave` and `TcpSlave` are aliases** of
+  `BasicMaster<Framing>` and `BasicSlave<Framing>`, so every protocol has exactly the same interface.
+  `SetAcceptAnyUnitId()` is available on every slave.
+- **Breaking: `slave.ProcessPdu(request_pdu)`** returns the response PDU and replaces `Process(request)`.
+- **Breaking: `master.Diagnostics()`** returns the data field of the response, without the sub-function code in
+  front of it.
+- `TcpMaster` numbers its requests itself, starting at 1; a response to a request that timed out is recognized by
+  its transaction id and dropped, also when it arrives in the middle of a later exchange.
 - `MemoryTransport::GetWrittenData()` returns a `core::ByteView`. `HasData()` and `AvailableBytes()` remain on
   `MemoryTransport` itself for tests.
 - The example transports (`serial_transport.hpp`, `tcp_transport.hpp`, `udp_transport.hpp`) wait with `poll()`, and
   the example slaves no longer sleep between requests.
+
+### Removed
+
+- **Breaking:** `RtuRequest`, `TcpRequest`, `ModbusRequest`, `RtuResponse`, `TcpResponse`, `ModbusResponse`,
+  `RtuFrame`, `TcpFrame` and `AsciiFrame`, with their headers. Requests are `core::Request`; frames are encoded and
+  decoded by `core::RtuFraming`, `core::AsciiFraming` and `core::MbapFraming`. With them go the request setters
+  that stopped the program with `assert` when called for the wrong function code.
+- **Breaking:** `core::ClientSession`. `core::Client` does everything it did, and is what the blocking masters are
+  built on.
+- **Breaking:** `TcpMaster::GetNextTransactionId()`, `ByteReader`, `ByteWriter`
+- The fuzz targets `fuzz_frames` and `fuzz_client`. `fuzz_blocking` fuzzes the blocking masters and slaves, and
+  `fuzz_parsers` the response parsers; `fuzz_event_client` already covered the client.
 
 ## [0.2.0] - 2026-12-25
 
@@ -96,5 +126,5 @@ change the API; the "Changed" and "Removed" sections say how.
 
 The first version. Never tagged.
 
-[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.2.0...HEAD
+[0.3.0]: https://github.com/eschumacher/super_modbus/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.2.0

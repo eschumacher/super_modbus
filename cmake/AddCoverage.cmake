@@ -30,13 +30,14 @@ function(AddCoverage target)
         endif()
 
         # lcov 2 stops on inconsistencies in what the compiler reports for functions that come out of macros, which
-        # is every TEST(), and on an exclude pattern that matches nothing. Neither affects the line counts, so they
-        # are reported and not fatal. Excluded: system headers and third-party code (GoogleTest).
+        # is every TEST(), on functions without a line number (Clang 21 reports static initialisers that way), and
+        # on an exclude pattern that matches nothing. None of these affects the line counts, so they are reported
+        # and not fatal. Excluded: system headers and third-party code (GoogleTest).
         execute_process(COMMAND ${LCOV_PATH} --version OUTPUT_VARIABLE LCOV_VERSION_OUTPUT ERROR_QUIET)
         string(REGEX MATCH "[0-9]+\\.[0-9]+" LCOV_VERSION "${LCOV_VERSION_OUTPUT}")
         set(LCOV_TOLERANCE "")
         if(LCOV_VERSION AND NOT LCOV_VERSION VERSION_LESS 2.0)
-            set(LCOV_TOLERANCE --ignore-errors mismatch,inconsistent,unused)
+            set(LCOV_TOLERANCE --ignore-errors mismatch,inconsistent,format,unused)
         endif()
 
         add_custom_target(coverage-${target}

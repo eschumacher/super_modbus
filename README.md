@@ -317,7 +317,7 @@ make super-modbus-lib          # Just the library
 make example_master            # Master example
 make example_slave             # Slave example
 make example_loopback         # Loopback example
-make run_tests                # Test suite
+make super_modbus_tests      # Test suite (the program is test/run_tests)
 ```
 
 ### Installation
@@ -611,9 +611,9 @@ The project maintains comprehensive test coverage (library `src/` typically 90%+
 mkdir -p build-cov && cd build-cov
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DCOVERAGE=ON -DBUILD_EXAMPLES=ON
 make -j$(nproc)
-make coverage-run_tests
-# HTML report: build-cov/coverage-run_tests/index.html
-# Summary: lcov --list build-cov/filtered-run_tests.info
+make coverage-super_modbus_tests
+# HTML report: build-cov/coverage-super_modbus_tests/index.html
+# Summary: lcov --list build-cov/filtered-super_modbus_tests.info
 ```
 
 When building with GCC, coverage uses GCC's `gcov` so `.gcda` data is read correctly. With Clang, the project uses the `gcov-llvm-wrapper.sh` script.

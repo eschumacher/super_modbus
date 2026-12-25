@@ -189,12 +189,12 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-run_tests || true
+        make coverage-super_modbus_tests || true
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-run_tests.info
+        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
         flags: gcc-tests
         name: codecov-gcc
         fail_ci_if_error: false
@@ -256,12 +256,12 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-run_tests || true
+        make coverage-super_modbus_tests || true
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-run_tests.info
+        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
         flags: clang-tests
         name: codecov-clang
         fail_ci_if_error: false

@@ -16,6 +16,27 @@ change the API; the "Changed" and "Removed" sections say how.
 - `examples/example_event_loop.cpp`, and the fuzz target `fuzz_event_client`
 - `bench/bench_latency`: measures request-to-response latency against a plain socket echo (`-DBUILD_BENCHMARKS=ON`)
 - This changelog, and release and documentation workflows that run when a version tag is pushed
+- `slave.Poll(transport, wait_ms)`: wait up to `wait_ms` for a request, so a thread that serves requests needs no
+  sleep
+- `PollingTransport`, for platforms that have nothing to wait on
+
+### Changed
+
+- **Breaking: transports wait, the library no longer sleeps.** `ByteTransport` is now
+  `int Read(core::ByteSpan buffer, uint32_t timeout_ms)`, `int Write(core::ByteView data)` and an optional
+  `Flush()`. `Read()` waits up to `timeout_ms` for the first byte (0 = do not wait, `kWaitForever` = no limit) and
+  returns a negative number when the other side has closed the connection. `HasData()` and `AvailableBytes()` are
+  gone, as are `ByteReader`, `ByteWriter` and their headers: include `transport/byte_transport.hpp`. The blocking
+  classes used to ask the transport again every millisecond; now a reply is processed the moment the transport
+  returns it. Measured with `bench/bench_latency`, a Modbus TCP request over a local socket went from about
+  1,100 µs to about 27 µs (a plain socket echo takes about 21 µs).
+- **Breaking: C++17 instead of C++20** for the blocking classes. Their interfaces take `core::Span<T>`,
+  `core::ByteView` and `core::ByteSpan` where they took `std::span`; containers and arrays still convert
+  implicitly, but `std::span` arguments do not.
+- `MemoryTransport::GetWrittenData()` returns a `core::ByteView`. `HasData()` and `AvailableBytes()` remain on
+  `MemoryTransport` itself for tests.
+- The example transports (`serial_transport.hpp`, `tcp_transport.hpp`, `udp_transport.hpp`) wait with `poll()`, and
+  the example slaves no longer sleep between requests.
 
 ## [0.2.0] - 2026-12-25
 

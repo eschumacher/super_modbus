@@ -18,7 +18,9 @@ struct Message {
   uint16_t transaction_id;
   Bytes pdu;
 
-  bool operator==(const Message &) const = default;
+  bool operator==(const Message &other) const {
+    return unit_id == other.unit_id && transaction_id == other.transaction_id && pdu == other.pdu;
+  }
 };
 
 void PrintTo(const Message &message, std::ostream *os) {

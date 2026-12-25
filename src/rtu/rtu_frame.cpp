@@ -1,6 +1,5 @@
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 #include "common/byte_helpers.hpp"
 #include "common/crc16.hpp"
@@ -23,11 +22,11 @@ std::vector<uint8_t> Encode(uint8_t slave_id, const std::vector<uint8_t> &pdu) {
   return frame;
 }
 
-bool IsComplete(core::Direction direction, std::span<const uint8_t> frame) {
+bool IsComplete(core::Direction direction, core::Span<const uint8_t> frame) {
   if (frame.size() < 2) {
     return false;  // Need at least slave_id and function_code
   }
-  const auto length = core::DeterminePduLength(direction, frame.subspan(1), ByteOrder::BigEndian);
+  const auto length = core::DeterminePduLength(direction, frame.Skip(1), ByteOrder::BigEndian);
   if (length.kind == core::PduLength::kUnknown) {
     return frame.size() >= 4 && VerifyCrc16(frame);
   }
@@ -44,20 +43,20 @@ std::vector<uint8_t> RtuFrame::EncodeResponse(const RtuResponse &response) {
   return Encode(response.GetSlaveId(), response.ToPdu());
 }
 
-std::optional<RtuRequest> RtuFrame::DecodeRequest(std::span<const uint8_t> frame, ByteOrder byte_order) {
+std::optional<RtuRequest> RtuFrame::DecodeRequest(core::Span<const uint8_t> frame, ByteOrder byte_order) {
   if (frame.size() < kMinFrameSize || !VerifyCrc16(frame)) {
     return {};
   }
   RtuRequest request({frame[0], static_cast<FunctionCode>(frame[1])}, byte_order);
-  request.SetRawData(frame.subspan(2, frame.size() - kMinFrameSize));
+  request.SetRawData(frame.Skip(2).First(frame.size() - kMinFrameSize));
   return request;
 }
 
-std::optional<RtuResponse> RtuFrame::DecodeResponse(std::span<const uint8_t> frame) {
+std::optional<RtuResponse> RtuFrame::DecodeResponse(core::Span<const uint8_t> frame) {
   if (frame.size() < kMinFrameSize || !VerifyCrc16(frame)) {
     return {};
   }
-  return RtuResponse(frame[0], frame.subspan(1, frame.size() - 3));
+  return RtuResponse(frame[0], frame.Skip(1).First(frame.size() - 3));
 }
 
 size_t RtuFrame::GetMinFrameSize(FunctionCode function_code) {
@@ -76,11 +75,11 @@ size_t RtuFrame::GetMinFrameSize(FunctionCode function_code) {
   }
 }
 
-bool RtuFrame::IsRequestFrameComplete(std::span<const uint8_t> frame) {
+bool RtuFrame::IsRequestFrameComplete(core::Span<const uint8_t> frame) {
   return IsComplete(core::Direction::kRequest, frame);
 }
 
-bool RtuFrame::IsResponseFrameComplete(std::span<const uint8_t> frame) {
+bool RtuFrame::IsResponseFrameComplete(core::Span<const uint8_t> frame) {
   return IsComplete(core::Direction::kResponse, frame);
 }
 

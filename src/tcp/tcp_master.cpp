@@ -25,7 +25,7 @@ std::optional<TcpResponse> TcpMaster::SendRequest(const TcpRequest &request, uin
   }
   const core::ByteView response = client_.Response();
   return TcpResponse(request.GetTransactionId(), request.GetUnitId(),
-                     std::span<const uint8_t>(response.data(), response.size()));
+                     core::Span<const uint8_t>(response.data(), response.size()));
 }
 
 std::optional<TcpResponse> TcpMaster::ReceiveResponse(uint16_t expected_transaction_id, uint32_t timeout_ms) {
@@ -37,7 +37,7 @@ std::optional<TcpResponse> TcpMaster::ReceiveResponse(uint16_t expected_transact
   if (adu.transaction_id != expected_transaction_id) {
     return {};
   }
-  return TcpResponse(adu.transaction_id, adu.unit_id, std::span<const uint8_t>(adu.pdu.data(), adu.pdu.size()));
+  return TcpResponse(adu.transaction_id, adu.unit_id, core::Span<const uint8_t>(adu.pdu.data(), adu.pdu.size()));
 }
 
 }  // namespace supermb

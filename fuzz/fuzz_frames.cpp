@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
 #include <vector>
 #include "super_modbus/super_modbus.hpp"
@@ -38,7 +37,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   // data of a request that is framed correctly first: mutation rarely produces a valid CRC or LRC
   const ByteOrder order = (data[0] & 1) != 0 ? ByteOrder::LittleEndian : ByteOrder::BigEndian;
   const bool framed = (data[0] & 2) != 0;
-  const std::span<const uint8_t> input(data + 1, size - 1);
+  const supermb::core::Span<const uint8_t> input(data + 1, size - 1);
   WireFormatOptions options;
   options.byte_order = order;
 
@@ -47,11 +46,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   std::string ascii(input.begin(), input.end());
   if (framed) {
     RtuRequest serial({input[0], static_cast<FunctionCode>(input[1])}, order);
-    serial.SetRawData(input.subspan(2));
+    serial.SetRawData(input.Skip(2));
     rtu = RtuFrame::EncodeRequest(serial);
     ascii = AsciiFrame::EncodeRequest(serial);
     TcpRequest network({0x1234, input[0], static_cast<FunctionCode>(input[1])}, order);
-    network.SetRawData(input.subspan(2));
+    network.SetRawData(input.Skip(2));
     tcp = TcpFrame::EncodeRequest(network);
   }
 

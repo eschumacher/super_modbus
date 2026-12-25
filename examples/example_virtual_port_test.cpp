@@ -22,8 +22,6 @@
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include <iostream>
-#include <thread>
-#include <chrono>
 #include <csignal>
 #include <cstdlib>
 
@@ -148,13 +146,13 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   // Poll loop
   uint32_t request_count = 0;
   while (g_running) {
-    if (slave.Poll(transport)) {
+    // Waits in the transport for up to 100 ms, so a request is served the moment it arrives
+    if (slave.Poll(transport, 100)) {
       ++request_count;
       if (request_count % 10 == 0) {
         std::cout << "Processed " << request_count << " requests\n";
       }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
   std::cout << "\nShutting down...\n";

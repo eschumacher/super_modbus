@@ -238,11 +238,11 @@ TEST(EdgeCases, MemoryTransportReset) {
 
   // Read some data
   uint8_t buffer[10];
-  (void)transport.Read(buffer);
+  (void)transport.ReadAvailable(buffer);
 
   // Reset and read again
   transport.ResetReadPosition();
-  int bytes_read = transport.Read(buffer);
+  int bytes_read = transport.ReadAvailable(buffer);
   EXPECT_EQ(bytes_read, 3);
 }
 

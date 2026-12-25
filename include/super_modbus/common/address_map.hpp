@@ -12,9 +12,7 @@ class AddressMap {
  public:
   void AddAddressSpan(AddressSpan span) {
     for (int i = span.start_address; i < span.start_address + span.reg_count; ++i) {
-      if (!data_.contains(i)) {
-        data_[i] = DataType{};
-      }
+      data_.emplace(i, DataType{});  // keeps the value of an address that is already there
     }
   }
 

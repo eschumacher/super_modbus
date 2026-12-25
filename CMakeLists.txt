@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15.0)
 project(super-modbus VERSION 0.2.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -59,10 +59,11 @@ add_library(${PROJECT_NAME}-lib
     src/tcp/tcp_slave.cpp
     src/tcp/tcp_frame.cpp
     src/tcp/tcp_master.cpp
+    src/transport/polling_transport.cpp
 )
 
 add_library(${PROJECT_NAME}::${PROJECT_NAME}-lib ALIAS ${PROJECT_NAME}-lib)
-target_compile_features(${PROJECT_NAME}-lib PUBLIC cxx_std_20)
+target_compile_features(${PROJECT_NAME}-lib PUBLIC cxx_std_17)
 target_link_libraries(${PROJECT_NAME}-lib PUBLIC ${PROJECT_NAME}-core)
 
 target_include_directories(${PROJECT_NAME}-lib

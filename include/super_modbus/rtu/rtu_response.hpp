@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include "../common/modbus_response.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -13,7 +13,7 @@ class RtuResponse : public ModbusResponse {
       : ModbusResponse(function_code),
         slave_id_(slave_id) {}
   /** @brief From a response PDU, which must not be empty. */
-  RtuResponse(uint8_t slave_id, std::span<const uint8_t> pdu)
+  RtuResponse(uint8_t slave_id, core::Span<const uint8_t> pdu)
       : ModbusResponse(pdu),
         slave_id_(slave_id) {}
 

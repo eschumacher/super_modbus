@@ -16,10 +16,10 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with a TCP `ByteTransport` (e.g. `TcpConnectionTransport`)
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
-- **Modern C++20**: The blocking classes use modern C++ features for type safety and performance
+- **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: 530+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: 650+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
@@ -27,7 +27,7 @@ Everything that is Modbus lives in one portable core that performs no I/O. The b
 
 ```text
 ┌───────────────────────────────────────────────────────────┐
-│ Blocking classes (C++20)                                  │
+│ Blocking classes (C++17)                                  │
 │ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
 │ over your ByteTransport                                   │
 ├───────────────────────────────────────────────────────────┤
@@ -226,7 +226,8 @@ if (request.has_value()) {
 }
 
 // Or use polling for automatic frame processing
-slave.Poll(transport);  // Checks for incoming frames and processes them
+slave.Poll(transport);       // serves a request if one is waiting; returns at once if not
+slave.Poll(transport, 100);  // waits up to 100 ms for one: no sleep needed in the loop around it
 ```
 
 Unit ids over TCP: a TCP slave answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". Call `slave.SetAcceptAnyUnitId(true)` to answer every unit id. (On a serial line, unit 0 is a broadcast: the request is executed and never answered.)
@@ -239,39 +240,38 @@ To include everything at once: `#include "super_modbus/super_modbus.hpp"`.
 
 The library intentionally does not include platform-specific transport implementations (serial ports, TCP sockets, etc.). Instead, you implement the `ByteTransport` interface for your specific communication mechanism. This keeps the library portable and allows you to use any I/O mechanism you prefer.
 
-```cpp
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+A transport is two functions (three if it buffers what it writes):
 
-// Example: Serial port transport (you provide the serial port implementation)
+```cpp
+#include "super_modbus/transport/byte_transport.hpp"
+
 class MySerialTransport : public supermb::ByteTransport {
 public:
-    int Read(std::span<uint8_t> buffer) override {
-        // Read bytes from your serial port implementation
+    // Return what has arrived, waiting up to timeout_ms for the first byte.
+    // 0 = nothing arrived in time, negative = failed or closed by the other side.
+    int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override {
+        if (!your_serial_wait_readable(timeout_ms)) {   // poll(), select(), a semaphore given by the receive interrupt, ...
+            return 0;
+        }
         return your_serial_read(buffer.data(), buffer.size());
     }
 
-    int Write(std::span<uint8_t const> data) override {
-        // Write bytes to your serial port implementation
+    int Write(supermb::core::ByteView data) override {
         return your_serial_write(data.data(), data.size());
     }
 
-    bool Flush() override {
-        // Flush serial port buffers
+    bool Flush() override {   // optional
         return your_serial_flush();
-    }
-
-    bool HasData() const override {
-        // Check if data is available
-        return your_serial_has_data();
-    }
-
-    size_t AvailableBytes() const override {
-        // Return number of bytes available
-        return your_serial_available();
     }
 };
 ```
+
+**Where the blocking classes wait.** They have no sleep and no polling loop of their own: whenever they need bytes, they call `Read()` with the time that is left, and the transport waits in the operating system. A reply is therefore processed the moment it arrives. `timeout_ms` is `0` for "do not wait" and `supermb::kWaitForever` for "no limit". `examples/posix_wait.hpp` shows the wait for a POSIX file descriptor.
+
+- A master waits for at most its timeout (`SetTimeout()`, default 1000 ms).
+- `slave.Poll(transport)` returns at once if no request is waiting, for loops that have other work to do. `slave.Poll(transport, wait_ms)` waits up to `wait_ms` for a request, so a thread that only serves requests needs no sleep: `while (running) slave.Poll(transport, 100);`
+- If your platform has nothing to wait on, derive from `supermb::PollingTransport` and implement `ReadAvailable()` (return what has arrived, without waiting). It then waits by asking again every millisecond, which costs up to a millisecond per exchange; it is the only place in the library that sleeps.
+- If you do not want any call to block, use the event-driven `core::Client` and `core::ServerSession` of the [portable core](#portable-core), which never wait at all.
 
 The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `examples/udp_transport.hpp`.
 
@@ -321,7 +321,7 @@ All function codes are fully tested with comprehensive test coverage for RTU, TC
 ### Prerequisites
 
 - CMake 3.15 or higher
-- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+); C++11 is enough for the portable core
+- C++17 compatible compiler (CI builds with GCC 9 and later, Clang 14 and later, Apple Clang and MSVC 2022); C++11 is enough for the portable core
 - Make or Ninja
 
 ### Quick Build
@@ -371,7 +371,7 @@ Headers are installed to `include/super_modbus/`, the library to `lib/`.
 find_package(super-modbus REQUIRED)        # installed, or:
 add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
 
-target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++20
+target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++17
 target_link_libraries(app PRIVATE super-modbus::super-modbus-core)  # portable core only, C++11
 ```
 
@@ -410,7 +410,7 @@ make
 
 ### Unit Tests
 
-The test suite has 530+ tests and runs in a few seconds:
+The test suite has 650+ tests and runs in a few seconds:
 
 - `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
@@ -455,7 +455,19 @@ cmake --build build-bench -j$(nproc)
 ./build-bench/bench_latency                        # --iterations N, --max-overhead-us N to fail above a limit
 ```
 
-CI runs it on every push and puts the table in the job summary. It needs Linux.
+On a four-core Linux machine (medians, microseconds):
+
+| | Median | Over the echo |
+|---|---:|---:|
+| Socket echo | 21 | - |
+| Event-driven client, core server | 23 | 2 |
+| `TcpMaster` and `TcpSlave` | 27 | 6 |
+| `RtuMaster` and `RtuSlave` | 28 | 7 |
+| Core in memory, no socket | 0.05 | - |
+
+The blocking classes cost a little more than the event-driven client because the example socket transport makes two system calls for each piece of a frame it reads (wait, then read).
+
+CI runs it on every push, puts the table in the job summary, and fails if a blocking class adds more than 250 µs to the echo (which a polling wait anywhere in the request path would). It needs Linux.
 
 ### Testing with Virtual Serial Ports
 

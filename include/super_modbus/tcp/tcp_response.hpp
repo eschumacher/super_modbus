@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include "../common/modbus_response.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -14,7 +14,7 @@ class TcpResponse : public ModbusResponse {
         transaction_id_(transaction_id),
         unit_id_(unit_id) {}
   /** @brief From a response PDU, which must not be empty. */
-  TcpResponse(uint16_t transaction_id, uint8_t unit_id, std::span<const uint8_t> pdu)
+  TcpResponse(uint16_t transaction_id, uint8_t unit_id, core::Span<const uint8_t> pdu)
       : ModbusResponse(pdu),
         transaction_id_(transaction_id),
         unit_id_(unit_id) {}

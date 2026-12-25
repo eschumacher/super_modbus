@@ -32,8 +32,8 @@ TEST(AsciiIntegration, MasterSlaveReadHoldingRegisters) {
   std::string request_frame = AsciiFrame::EncodeRequest(request);
 
   MemoryTransport transport;
-  transport.SetReadData(
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(request_frame.data()), request_frame.size()));
+  transport.SetReadData(supermb::core::Span<const uint8_t>(reinterpret_cast<const uint8_t *>(request_frame.data()),
+                                                           request_frame.size()));
 
   EXPECT_TRUE(slave.ProcessIncomingFrame(transport, 100));
 
@@ -64,7 +64,7 @@ TEST(AsciiIntegration, MasterReadHoldingRegistersViaLoopback) {
 
   MemoryTransport transport;
   transport.SetReadData(
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(resp_frame.data()), resp_frame.size()));
+      supermb::core::Span<const uint8_t>(reinterpret_cast<const uint8_t *>(resp_frame.data()), resp_frame.size()));
 
   AsciiMaster master(transport);
   auto regs = master.ReadHoldingRegisters(kSlaveId, 0, 1);
@@ -80,7 +80,8 @@ TEST(AsciiIntegration, SlaveProcess_Broadcast) {
   request.SetWriteSingleRegisterData(0, 0x1234);
   std::string frame = AsciiFrame::EncodeRequest(request);
   MemoryTransport transport;
-  transport.SetReadData(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(frame.data()), frame.size()));
+  transport.SetReadData(
+      supermb::core::Span<const uint8_t>(reinterpret_cast<const uint8_t *>(frame.data()), frame.size()));
   EXPECT_TRUE(slave.ProcessIncomingFrame(transport, 100));
   auto written = transport.GetWrittenData();
   EXPECT_TRUE(written.empty());
@@ -93,7 +94,8 @@ TEST(AsciiIntegration, SlaveProcess_WrongSlaveId) {
   request.SetAddressSpan({0, 5});
   std::string frame = AsciiFrame::EncodeRequest(request);
   MemoryTransport transport;
-  transport.SetReadData(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(frame.data()), frame.size()));
+  transport.SetReadData(
+      supermb::core::Span<const uint8_t>(reinterpret_cast<const uint8_t *>(frame.data()), frame.size()));
   EXPECT_FALSE(slave.ProcessIncomingFrame(transport, 100));
 }
 
@@ -122,7 +124,7 @@ TEST(AsciiIntegration, MasterWriteFloatsReadFloats) {
 
   MemoryTransport transport;
   transport.SetReadData(
-      std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(resp_frame.data()), resp_frame.size()));
+      supermb::core::Span<const uint8_t>(reinterpret_cast<const uint8_t *>(resp_frame.data()), resp_frame.size()));
 
   AsciiMaster master(transport);
   auto floats = master.ReadFloats(kSlaveId, 0, 2);

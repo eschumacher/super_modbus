@@ -127,11 +127,9 @@ int main(int argc, const char *argv[]) {
     std::cout << "Client connected" << std::endl;
 
     while (g_stop == 0 && client.IsOpen()) {
-      // Serve a request if one is waiting. Poll() returns at once when there is none, so the application gets its turn
-      if (!slave.Poll(client)) {
-        timeval pause = {0, 2000};
-        ::select(0, nullptr, nullptr, nullptr, &pause);
-      }
+      // Serve a request if one arrives within 2 ms, then give the application its turn. The wait is in the socket:
+      // a request is answered the moment it arrives, not at the next tick
+      slave.Poll(client, 2);
       thermostat.Step();
     }
     std::cout << "Client disconnected" << std::endl;

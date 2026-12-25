@@ -6,14 +6,13 @@
 #include <cctype>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace supermb {
 
-std::string AsciiFrame::BytesToHex(std::span<const uint8_t> bytes) {
+std::string AsciiFrame::BytesToHex(core::Span<const uint8_t> bytes) {
   static constexpr char kHexChars[] = "0123456789ABCDEF";
   std::string result;
   result.reserve(bytes.size() * 2);
@@ -62,7 +61,7 @@ std::string Encode(uint8_t slave_id, const std::vector<uint8_t> &pdu) {
 
 /** @brief Slave id and PDU of a frame, or nothing if it is malformed or its LRC is wrong. */
 std::optional<std::vector<uint8_t>> Decode(std::string_view frame) {
-  if (frame.empty() || frame.front() != AsciiFrame::kStartByte) {
+  if (frame.empty() || frame[0] != AsciiFrame::kStartByte) {
     return {};
   }
   const std::string_view body = frame.substr(1);
@@ -90,7 +89,7 @@ std::optional<RtuRequest> AsciiFrame::DecodeRequest(std::string_view frame, Byte
     return {};
   }
   RtuRequest request({(*bytes)[0], static_cast<FunctionCode>((*bytes)[1])}, byte_order);
-  request.SetRawData(std::span(*bytes).subspan(2));
+  request.SetRawData(core::ByteView(*bytes).Skip(2));
   return request;
 }
 
@@ -99,7 +98,7 @@ std::optional<RtuResponse> AsciiFrame::DecodeResponse(std::string_view frame) {
   if (!bytes.has_value()) {
     return {};
   }
-  return RtuResponse((*bytes)[0], std::span(*bytes).subspan(1));
+  return RtuResponse((*bytes)[0], core::ByteView(*bytes).Skip(1));
 }
 
 }  // namespace supermb

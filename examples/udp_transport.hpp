@@ -16,16 +16,15 @@
 
 #pragma once
 
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include "super_modbus/transport/byte_transport.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
 
 #ifdef __linux__
+#include "posix_wait.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <sys/socket.h>
@@ -68,13 +67,17 @@ class UdpClientTransport : public ByteTransport {
 #endif
   }
 
-  int Read(std::span<uint8_t> buffer) override {
+  int Read(core::ByteSpan buffer, uint32_t timeout_ms) override {
 #ifdef __linux__
     if (fd_ < 0) {
       return -1;
     }
     // The library reads a frame in pieces, but recv() discards whatever part of a datagram does not fit
     if (position_ == size_) {
+      const int ready = WaitReadable(fd_, timeout_ms);
+      if (ready <= 0) {
+        return ready;
+      }
       const ssize_t n = ::recv(fd_, datagram_.data(), datagram_.size(), 0);
       if (n < 0) {
         return -1;
@@ -88,11 +91,12 @@ class UdpClientTransport : public ByteTransport {
     return static_cast<int>(count);
 #else
     (void)buffer;
+    (void)timeout_ms;
     return -1;
 #endif
   }
 
-  int Write(std::span<const uint8_t> data) override {
+  int Write(core::ByteView data) override {
 #ifdef __linux__
     if (fd_ < 0) {
       return -1;
@@ -105,24 +109,6 @@ class UdpClientTransport : public ByteTransport {
     return -1;
 #endif
   }
-
-  bool Flush() override { return true; }
-
-  bool HasData() const override {
-#ifdef __linux__
-    if (position_ < size_) return true;
-    if (fd_ < 0) return false;
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(fd_, &fds);
-    struct timeval tv = {0, 0};
-    return select(fd_ + 1, &fds, nullptr, nullptr, &tv) > 0;
-#else
-    return false;
-#endif
-  }
-
-  size_t AvailableBytes() const override { return size_ - position_; }
 
  private:
   int fd_{-1};

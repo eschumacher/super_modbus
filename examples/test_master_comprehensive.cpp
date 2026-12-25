@@ -24,7 +24,6 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
-#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -67,8 +66,7 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
 
   // Poll loop
   while (g_running) {
-    slave.Poll(transport);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    slave.Poll(transport, 100);  // waits in the transport: served the moment a request arrives
   }
 
   g_slave_running = false;
@@ -242,7 +240,7 @@ int main(int argc, const char *argv[]) {
   // FC 15: Write Multiple Coils
   run_test("FC 15: Write Multiple Coils (addresses 1-3 = ON, OFF, ON)", [&]() {
     std::array<bool, 3> values{true, false, true};
-    return master.WriteMultipleCoils(slave_id, 1, std::span<const bool>(values));
+    return master.WriteMultipleCoils(slave_id, 1, supermb::core::Span<const bool>(values));
   });
 
   run_test("FC 1: Read back coils 1-3", [&]() {
@@ -396,7 +394,7 @@ int main(int argc, const char *argv[]) {
   // Test writing multiple coils (larger set)
   run_test("FC 15: Write Multiple Coils (8 coils)", [&]() {
     std::array<bool, 8> values{true, false, true, false, true, true, false, true};
-    return master.WriteMultipleCoils(slave_id, 10, std::span<const bool>(values));
+    return master.WriteMultipleCoils(slave_id, 10, supermb::core::Span<const bool>(values));
   });
 
   run_test("FC 1: Read back 8 coils (verify large write)", [&]() {

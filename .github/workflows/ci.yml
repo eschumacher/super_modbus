@@ -115,7 +115,7 @@ jobs:
             --suppress=unassignedVariable \
             --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
-            --std=c++20 \
+            --std=c++17 \
             -i build/_deps \
             -i build/googletest \
             || {
@@ -141,7 +141,7 @@ jobs:
             --suppress=unassignedVariable \
             --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
-            --std=c++20 \
+            --std=c++17 \
             -i build/ \
             src/ include/ test/ examples/ || {
             echo "cppcheck found issues"
@@ -549,6 +549,8 @@ jobs:
       matrix:
         include:
           - compiler: gcc
+            version: "9"
+          - compiler: gcc
             version: "10"
           - compiler: gcc
             version: "12"
@@ -572,8 +574,7 @@ jobs:
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
           apt-get install -y gcc-${{ matrix.version }} g++-${{ matrix.version }}
         else
-          # Clang with its own standard library: old Clang cannot compile new libstdc++ headers in C++20, and
-          # libc++ also catches code that only works with libstdc++
+          # Clang with its own standard library, which also catches code that only works with libstdc++
           apt-get install -y clang-${{ matrix.version }} libc++-${{ matrix.version }}-dev libc++abi-${{ matrix.version }}-dev
         fi
 
@@ -785,8 +786,10 @@ jobs:
 
     - name: Measure request-to-response latency
       run: |
-        # What the library adds to a request is the difference between a Modbus row and the socket echo row
-        ./build-bench/bench_latency --iterations 2000 | tee latency.md
+        # What the library adds to a request is the difference between a Modbus row and the socket echo row.
+        # It is a few microseconds; the limit is far above the noise of a shared runner and far below the
+        # millisecond that a polling wait in the request path would add
+        ./build-bench/bench_latency --iterations 2000 --max-overhead-us 250 | tee latency.md
         cat latency.md >> $GITHUB_STEP_SUMMARY
 
   # Documentation generation (Doxygen)

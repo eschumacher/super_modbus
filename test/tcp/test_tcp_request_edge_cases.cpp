@@ -91,7 +91,7 @@ TEST(TCPRequestEdgeCases, SetDiagnosticsData_DataSizeOverflow) {
   TcpRequest request{{0, 1, FunctionCode::kDiagnostics}};
   // Span with size > SIZE_MAX - 2 triggers the overflow guard (no allocation attempted)
   constexpr size_t kOverflowSize = static_cast<size_t>(SIZE_MAX - 1);
-  std::span<const uint8_t> overflow_span(static_cast<const uint8_t *>(nullptr), kOverflowSize);
+  supermb::core::Span<const uint8_t> overflow_span(static_cast<const uint8_t *>(nullptr), kOverflowSize);
   bool result = request.SetDiagnosticsData(0x0000, overflow_span);
   EXPECT_FALSE(result);
 }
@@ -233,7 +233,7 @@ TEST(TCPRequestEdgeCases, SetRawDataSpan) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
   std::vector<uint8_t> data{0x00, 0x01, 0x00, 0x05};
 
-  request.SetRawData(std::span<const uint8_t>(data.data(), data.size()));
+  request.SetRawData(supermb::core::Span<const uint8_t>(data.data(), data.size()));
   EXPECT_EQ(request.GetData().size(), 4);
 }
 
@@ -299,7 +299,7 @@ TEST(TCPRequestEdgeCases, ValidWriteMultipleCoils) {
   TcpRequest request{{0, 1, FunctionCode::kWriteMultCoils}};
   std::array<bool, 8> values{true, false, true, false, true, false, true, false};
 
-  bool result = request.SetWriteMultipleCoilsData(0, 8, std::span<const bool>(values));
+  bool result = request.SetWriteMultipleCoilsData(0, 8, supermb::core::Span<const bool>(values));
   EXPECT_TRUE(result);
 
   auto data = request.GetData();

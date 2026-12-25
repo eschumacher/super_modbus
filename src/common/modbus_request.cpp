@@ -3,7 +3,6 @@
 #include <cassert>
 #include <climits>
 #include <numeric>
-#include <span>
 #include <tuple>
 #include <vector>
 #include "common/address_span.hpp"
@@ -36,7 +35,7 @@ static constexpr size_t kMaxReadFileRecordByteCount{255};
 static constexpr size_t kBytesPerReadFileRecord{7};
 
 // Helper function to check if function code is in valid functions array
-static constexpr bool IsAddressSpanValidFunction(FunctionCode function_code) {
+static bool IsAddressSpanValidFunction(FunctionCode function_code) {
   return std::any_of(std::begin(kAddressSpanValidFunctions), std::end(kAddressSpanValidFunctions),
                      [function_code](FunctionCode valid_code) { return valid_code == function_code; });
 }
@@ -98,7 +97,7 @@ bool ModbusRequest::SetWriteSingleCoilData(uint16_t coil_address, bool coil_valu
 }
 
 bool ModbusRequest::SetWriteMultipleRegistersData(uint16_t start_address, uint16_t count,
-                                                  std::span<const uint16_t> values) {
+                                                  core::Span<const uint16_t> values) {
   if (function_code_ != FunctionCode::kWriteMultRegs) {
     assert(false);
     return false;
@@ -120,7 +119,7 @@ bool ModbusRequest::SetWriteMultipleRegistersData(uint16_t start_address, uint16
   return true;
 }
 
-bool ModbusRequest::SetWriteMultipleCoilsData(uint16_t start_address, uint16_t count, std::span<const bool> values) {
+bool ModbusRequest::SetWriteMultipleCoilsData(uint16_t start_address, uint16_t count, core::Span<const bool> values) {
   if (function_code_ != FunctionCode::kWriteMultCoils) {
     assert(false);
     return false;
@@ -154,7 +153,7 @@ bool ModbusRequest::SetWriteMultipleCoilsData(uint16_t start_address, uint16_t c
   return true;
 }
 
-bool ModbusRequest::SetDiagnosticsData(uint16_t sub_function_code, std::span<const uint8_t> data) {
+bool ModbusRequest::SetDiagnosticsData(uint16_t sub_function_code, core::Span<const uint8_t> data) {
   if (function_code_ != FunctionCode::kDiagnostics) {
     assert(false);
     return false;
@@ -194,7 +193,7 @@ bool ModbusRequest::SetMaskWriteRegisterData(uint16_t address, uint16_t and_mask
 }
 
 bool ModbusRequest::SetReadWriteMultipleRegistersData(uint16_t read_start, uint16_t read_count, uint16_t write_start,
-                                                      uint16_t write_count, std::span<const uint16_t> write_values) {
+                                                      uint16_t write_count, core::Span<const uint16_t> write_values) {
   if (function_code_ != FunctionCode::kReadWriteMultRegs) {
     assert(false);
     return false;
@@ -233,7 +232,7 @@ bool ModbusRequest::SetReadFIFOQueueData(uint16_t fifo_address) {
   return true;
 }
 
-bool ModbusRequest::SetReadFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records) {
+bool ModbusRequest::SetReadFileRecordData(core::Span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records) {
   if (function_code_ != FunctionCode::kReadFileRecord) {
     assert(false);
     return false;
@@ -282,7 +281,7 @@ bool ModbusRequest::SetReadFileRecordData(std::span<const std::tuple<uint16_t, u
 }
 
 bool ModbusRequest::SetWriteFileRecordData(
-    std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
+    core::Span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
   if (function_code_ != FunctionCode::kWriteFileRecord) {
     assert(false);
     return false;

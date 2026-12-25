@@ -2,13 +2,13 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 #include "../common/exception_code.hpp"
 #include "../common/function_code.hpp"
 #include "../common/wire_format_options.hpp"
 #include "rtu_request.hpp"
 #include "rtu_response.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -40,7 +40,7 @@ class RtuFrame {
    * @param byte_order Byte order used for 16-bit values in PDU (default: BigEndian)
    * @return Parsed request if frame is valid, empty optional otherwise
    */
-  [[nodiscard]] static std::optional<RtuRequest> DecodeRequest(std::span<const uint8_t> frame,
+  [[nodiscard]] static std::optional<RtuRequest> DecodeRequest(core::Span<const uint8_t> frame,
                                                                ByteOrder byte_order = ByteOrder::BigEndian);
 
   /**
@@ -48,7 +48,7 @@ class RtuFrame {
    * @param frame Complete RTU frame including CRC
    * @return Parsed response if frame is valid, empty optional otherwise
    */
-  [[nodiscard]] static std::optional<RtuResponse> DecodeResponse(std::span<const uint8_t> frame);
+  [[nodiscard]] static std::optional<RtuResponse> DecodeResponse(core::Span<const uint8_t> frame);
 
   /**
    * @brief Get the minimum frame size for a given function code
@@ -62,14 +62,14 @@ class RtuFrame {
    * @param frame Partial or complete frame
    * @return true if frame has minimum size for a request, false otherwise
    */
-  [[nodiscard]] static bool IsRequestFrameComplete(std::span<const uint8_t> frame);
+  [[nodiscard]] static bool IsRequestFrameComplete(core::Span<const uint8_t> frame);
 
   /**
    * @brief Check if a response frame appears complete
    * @param frame Partial or complete frame
    * @return true if frame has minimum size for a response, false otherwise
    */
-  [[nodiscard]] static bool IsResponseFrameComplete(std::span<const uint8_t> frame);
+  [[nodiscard]] static bool IsResponseFrameComplete(core::Span<const uint8_t> frame);
 
  private:
   static constexpr size_t kMinFrameSize = 4;  // slave_id + function_code + CRC (2 bytes)

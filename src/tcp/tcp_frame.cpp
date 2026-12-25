@@ -1,6 +1,5 @@
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 #include "common/byte_helpers.hpp"
 #include "common/function_code.hpp"
@@ -14,7 +13,7 @@ namespace {
 
 constexpr size_t kLengthEnd = 6;  // the MBAP length field counts the bytes that follow it
 
-uint16_t Field(std::span<const uint8_t> frame, size_t offset) {
+uint16_t Field(core::Span<const uint8_t> frame, size_t offset) {
   return DecodeU16(frame[offset], frame[offset + 1], ByteOrder::BigEndian);
 }
 
@@ -27,7 +26,7 @@ std::vector<uint8_t> Encode(uint16_t transaction_id, uint8_t unit_id, const std:
 }
 
 /** @brief The PDU of a frame, or nothing if the header is invalid or the frame is shorter than it says. */
-std::optional<std::span<const uint8_t>> ExtractPdu(std::span<const uint8_t> frame) {
+std::optional<core::Span<const uint8_t>> ExtractPdu(core::Span<const uint8_t> frame) {
   if (frame.size() < kLengthEnd + 2 || Field(frame, 2) != 0) {
     return {};
   }
@@ -35,7 +34,7 @@ std::optional<std::span<const uint8_t>> ExtractPdu(std::span<const uint8_t> fram
   if (length < 2 || frame.size() < kLengthEnd + length) {
     return {};
   }
-  return frame.subspan(kLengthEnd + 1, length - 1);
+  return frame.Skip(kLengthEnd + 1).First(length - 1);
 }
 
 }  // namespace
@@ -48,17 +47,17 @@ std::vector<uint8_t> TcpFrame::EncodeResponse(const TcpResponse &response) {
   return Encode(response.GetTransactionId(), response.GetUnitId(), response.ToPdu());
 }
 
-std::optional<TcpRequest> TcpFrame::DecodeRequest(std::span<const uint8_t> frame, ByteOrder byte_order) {
+std::optional<TcpRequest> TcpFrame::DecodeRequest(core::Span<const uint8_t> frame, ByteOrder byte_order) {
   const auto pdu = ExtractPdu(frame);
   if (!pdu.has_value()) {
     return {};
   }
   TcpRequest request({Field(frame, 0), frame[kLengthEnd], static_cast<FunctionCode>((*pdu)[0])}, byte_order);
-  request.SetRawData(pdu->subspan(1));
+  request.SetRawData(pdu->Skip(1));
   return request;
 }
 
-std::optional<TcpResponse> TcpFrame::DecodeResponse(std::span<const uint8_t> frame) {
+std::optional<TcpResponse> TcpFrame::DecodeResponse(core::Span<const uint8_t> frame) {
   const auto pdu = ExtractPdu(frame);
   if (!pdu.has_value() || (((*pdu)[0] & kExceptionFunctionCodeMask) != 0 && pdu->size() < 2)) {
     return {};
@@ -82,7 +81,7 @@ size_t TcpFrame::GetMinFrameSize(FunctionCode function_code) {
   }
 }
 
-bool TcpFrame::IsRequestFrameComplete(std::span<const uint8_t> frame) {
+bool TcpFrame::IsRequestFrameComplete(core::Span<const uint8_t> frame) {
   if (frame.size() < kMbapHeaderSize) {
     return false;  // Need at least MBAP header
   }
@@ -90,7 +89,7 @@ bool TcpFrame::IsRequestFrameComplete(std::span<const uint8_t> frame) {
   return frame.size() >= kLengthEnd + Field(frame, 4);
 }
 
-bool TcpFrame::IsResponseFrameComplete(std::span<const uint8_t> frame) {
+bool TcpFrame::IsResponseFrameComplete(core::Span<const uint8_t> frame) {
   // Same logic as request frame
   return IsRequestFrameComplete(frame);
 }

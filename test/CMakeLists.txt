@@ -48,12 +48,18 @@ add_executable(super_modbus_tests
     core/test_core_event_client.cpp
     transport/test_facade_io.cpp
     transport/test_memory_transport.cpp
+    transport/test_waiting.cpp
 )
 # The target cannot be called run_tests: Visual Studio generators have a built-in RUN_TESTS target, and names differing
 # only in case collide there. The program keeps its name.
 set_target_properties(super_modbus_tests PROPERTIES OUTPUT_NAME run_tests)
 target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)
 super_modbus_warnings(super_modbus_tests)
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # GoogleTest's TYPED_TEST_SUITE(name, types) leaves a variadic macro parameter empty, which C++17 does not allow
+    # and Clang reports under -Wpedantic
+    target_compile_options(super_modbus_tests PRIVATE -Wno-gnu-zero-variadic-macro-arguments)
+endif()
 
 # Fails to build if the core stops being usable on small targets: C++11, no exceptions, no RTTI, no warnings
 add_library(core_portability_check OBJECT core/portability_check.cpp)

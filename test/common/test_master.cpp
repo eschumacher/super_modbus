@@ -311,12 +311,18 @@ TYPED_TEST(Master, RefusesArgumentsTheProtocolCannotExpress) {
       [&] { return m.ReadCoils(kUnit, 0, 0).has_value(); },
       [&] { return m.ReadCoils(kUnit, 0, 2001).has_value(); },
       [&] { return m.ReadDiscreteInputs(kUnit, 0, 2001).has_value(); },
-      [&] { return m.WriteMultipleRegisters(kUnit, 0, std::span<const uint16_t>()); },
-      [&] { return m.WriteMultipleRegisters(kUnit, 0, std::span(registers).first(124)); },
-      [&] { return m.WriteMultipleCoils(kUnit, 0, std::span<const bool>()); },
-      [&] { return m.WriteMultipleCoils(kUnit, 0, std::span(coils).first(1969)); },
-      [&] { return m.ReadWriteMultipleRegisters(kUnit, 0, 126, 0, std::span(registers).first(1)).has_value(); },
-      [&] { return m.ReadWriteMultipleRegisters(kUnit, 0, 1, 0, std::span(registers).first(122)).has_value(); },
+      [&] { return m.WriteMultipleRegisters(kUnit, 0, supermb::core::Span<const uint16_t>()); },
+      [&] { return m.WriteMultipleRegisters(kUnit, 0, supermb::core::Span<const uint16_t>(registers).First(124)); },
+      [&] { return m.WriteMultipleCoils(kUnit, 0, supermb::core::Span<const bool>()); },
+      [&] { return m.WriteMultipleCoils(kUnit, 0, supermb::core::Span<const bool>(coils).First(1969)); },
+      [&] {
+        return m.ReadWriteMultipleRegisters(kUnit, 0, 126, 0, supermb::core::Span<const uint16_t>(registers).First(1))
+            .has_value();
+      },
+      [&] {
+        return m.ReadWriteMultipleRegisters(kUnit, 0, 1, 0, supermb::core::Span<const uint16_t>(registers).First(122))
+            .has_value();
+      },
       [&] { return m.ReadFileRecord(kUnit, no_reads).has_value(); },
       [&] { return m.ReadFileRecord(kUnit, long_read).has_value(); },
       [&] { return m.WriteFileRecord(kUnit, no_writes); },
@@ -469,7 +475,7 @@ TYPED_TEST(Master, ReadsAndWritesFloats) {
             (Bytes{0x10, 0x00, 0x0A, 0x00, 0x04, 0x08, 0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00}));
 
   // Nothing to write is not an error, and nothing is sent
-  EXPECT_TRUE(m.WriteFloats(kUnit, 10, std::span<const float>()));
+  EXPECT_TRUE(m.WriteFloats(kUnit, 10, supermb::core::Span<const float>()));
   EXPECT_EQ(this->transport.written.size(), 2U);
 
   EXPECT_FALSE(m.ReadFloats(kUnit, 10, 0).has_value());

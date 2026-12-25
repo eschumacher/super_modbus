@@ -3,71 +3,56 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <vector>
-#include "byte_reader.hpp"
-#include "byte_writer.hpp"
+#include "byte_transport.hpp"
 
 namespace supermb {
 
 /**
- * @brief Memory-based transport implementation for testing and simple use cases
+ * @brief A transport made of two buffers, for tests: what you put in with SetReadData() is read, and what is written
+ *        can be looked at with GetWrittenData().
  *
- * This implementation uses in-memory buffers for reading and writing bytes.
- * Useful for testing without actual hardware.
+ * It is not connected to anything and not thread-safe. A Read() that finds nothing waits out its timeout, as a real
+ * transport would when the other side stays silent.
  */
-class MemoryTransport : public ByteTransport {
+class MemoryTransport : public PollingTransport {
  public:
   static constexpr size_t kDefaultInitialCapacity = 256;
-  explicit MemoryTransport(size_t initial_capacity = kDefaultInitialCapacity)
-      : read_buffer_(initial_capacity) {}
 
-  // ByteReader interface
-  [[nodiscard]] int Read(std::span<uint8_t> buffer) override {
-    if (read_pos_ >= read_buffer_.size()) {
-      return 0;  // No data available
-    }
-
-    size_t bytes_to_read = std::min(buffer.size(), read_buffer_.size() - read_pos_);
-    std::copy_n(read_buffer_.begin() + read_pos_, bytes_to_read, buffer.begin());
-    read_pos_ += bytes_to_read;
-    return static_cast<int>(bytes_to_read);
+  explicit MemoryTransport(size_t initial_capacity = kDefaultInitialCapacity) {
+    read_buffer_.reserve(initial_capacity);
+    write_buffer_.reserve(initial_capacity);
   }
 
-  [[nodiscard]] bool HasData() const override { return read_pos_ < read_buffer_.size(); }
+  [[nodiscard]] int ReadAvailable(core::ByteSpan buffer) override {
+    const size_t count = std::min(buffer.size(), read_buffer_.size() - read_pos_);
+    std::copy_n(read_buffer_.begin() + static_cast<std::ptrdiff_t>(read_pos_), count, buffer.begin());
+    read_pos_ += count;
+    return static_cast<int>(count);
+  }
 
-  [[nodiscard]] size_t AvailableBytes() const override { return read_buffer_.size() - read_pos_; }
-
-  // ByteWriter interface
-  [[nodiscard]] int Write(std::span<const uint8_t> data) override {
+  [[nodiscard]] int Write(core::ByteView data) override {
     write_buffer_.insert(write_buffer_.end(), data.begin(), data.end());
     return static_cast<int>(data.size());
   }
 
-  [[nodiscard]] bool Flush() override { return true; }
+  /** @brief Whether there is something left to read. */
+  [[nodiscard]] bool HasData() const { return read_pos_ < read_buffer_.size(); }
+  /** @brief How many bytes are left to read. */
+  [[nodiscard]] size_t AvailableBytes() const { return read_buffer_.size() - read_pos_; }
 
-  // MemoryTransport-specific methods
-  /**
-   * @brief Set the data that will be read by Read()
-   */
-  void SetReadData(std::span<const uint8_t> data) {
+  /** @brief Replace the bytes that Read() returns. */
+  void SetReadData(core::ByteView data) {
     read_buffer_.assign(data.begin(), data.end());
     read_pos_ = 0;
   }
 
-  /**
-   * @brief Get the data that was written via Write()
-   */
-  [[nodiscard]] std::span<const uint8_t> GetWrittenData() const { return {write_buffer_.data(), write_buffer_.size()}; }
+  /** @brief Everything written since the last ClearWriteBuffer(). The view is valid until the next write. */
+  [[nodiscard]] core::ByteView GetWrittenData() const { return {write_buffer_.data(), write_buffer_.size()}; }
 
-  /**
-   * @brief Clear the write buffer
-   */
   void ClearWriteBuffer() { write_buffer_.clear(); }
 
-  /**
-   * @brief Reset read position to beginning
-   */
+  /** @brief Make Read() start again from the first byte given to SetReadData(). */
   void ResetReadPosition() { read_pos_ = 0; }
 
  private:

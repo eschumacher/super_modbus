@@ -3,17 +3,16 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #include "../core/client.hpp"
-#include "../transport/byte_reader.hpp"
-#include "../transport/byte_writer.hpp"
+#include "../transport/byte_transport.hpp"
 #include "exception_code.hpp"
 #include "function_code.hpp"
 #include "wire_format_options.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -80,7 +79,7 @@ class MasterBase {
    * @param values Float values to write
    * @return true on success, false on error
    */
-  [[nodiscard]] bool WriteFloats(uint8_t unit_id, uint16_t start_address, std::span<const float> values);
+  [[nodiscard]] bool WriteFloats(uint8_t unit_id, uint16_t start_address, core::Span<const float> values);
 
   /**
    * @brief Read input registers from a slave
@@ -136,7 +135,7 @@ class MasterBase {
    * @param values Register values to write
    * @return true on success, false on error
    */
-  [[nodiscard]] bool WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const uint16_t> values);
+  [[nodiscard]] bool WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, core::Span<const uint16_t> values);
 
   /**
    * @brief Write multiple coils
@@ -145,7 +144,7 @@ class MasterBase {
    * @param values Coil values to write
    * @return true on success, false on error
    */
-  [[nodiscard]] bool WriteMultipleCoils(uint8_t unit_id, uint16_t start_address, std::span<const bool> values);
+  [[nodiscard]] bool WriteMultipleCoils(uint8_t unit_id, uint16_t start_address, core::Span<const bool> values);
 
   /**
    * @brief Read exception status (FC 7)
@@ -162,7 +161,7 @@ class MasterBase {
    * @return Response data, or empty if error
    */
   [[nodiscard]] std::optional<std::vector<uint8_t>> Diagnostics(uint8_t unit_id, uint16_t sub_function_code,
-                                                                std::span<const uint8_t> data);
+                                                                core::Span<const uint8_t> data);
 
   /**
    * @brief Get communication event counter (FC 11)
@@ -204,10 +203,9 @@ class MasterBase {
    * @param write_values Values to write
    * @return Read register values, or empty if error
    */
-  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
-                                                                                uint16_t read_count,
-                                                                                uint16_t write_start,
-                                                                                std::span<const uint16_t> write_values);
+  [[nodiscard]] std::optional<std::vector<uint16_t>> ReadWriteMultipleRegisters(
+      uint8_t unit_id, uint16_t read_start, uint16_t read_count, uint16_t write_start,
+      core::Span<const uint16_t> write_values);
 
   /**
    * @brief Read FIFO queue (FC 24)
@@ -224,7 +222,7 @@ class MasterBase {
    * @return Map of (file_number, record_number) -> record_data, or empty if error
    */
   [[nodiscard]] std::optional<FileRecordMap> ReadFileRecord(
-      uint8_t unit_id, std::span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records);
+      uint8_t unit_id, core::Span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records);
 
   /**
    * @brief Write file record (FC 21)
@@ -233,7 +231,7 @@ class MasterBase {
    * @return true on success, false on error
    */
   [[nodiscard]] bool WriteFileRecord(
-      uint8_t unit_id, std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records);
+      uint8_t unit_id, core::Span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records);
 
  protected:
   MasterBase(ByteTransport &transport, const WireFormatOptions &options)

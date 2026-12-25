@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 #include "../common/exception_code.hpp"
@@ -10,6 +9,7 @@
 #include "../common/wire_format_options.hpp"
 #include "../rtu/rtu_request.hpp"
 #include "../rtu/rtu_response.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -61,7 +61,7 @@ class AsciiFrame {
   /**
    * @brief Convert binary bytes to ASCII hex string (e.g., {0x01, 0x03} -> "0103")
    */
-  [[nodiscard]] static std::string BytesToHex(std::span<const uint8_t> bytes);
+  [[nodiscard]] static std::string BytesToHex(core::Span<const uint8_t> bytes);
 
   /**
    * @brief Convert ASCII hex string to binary bytes

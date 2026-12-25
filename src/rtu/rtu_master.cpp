@@ -22,7 +22,7 @@ std::optional<RtuResponse> RtuMaster::SendRequest(const RtuRequest &request, uin
   if (response.empty()) {  // broadcast: sent, and nobody answers
     return RtuResponse(request.GetSlaveId(), request.GetFunctionCode());
   }
-  return RtuResponse(request.GetSlaveId(), std::span<const uint8_t>(response.data(), response.size()));
+  return RtuResponse(request.GetSlaveId(), core::Span<const uint8_t>(response.data(), response.size()));
 }
 
 std::optional<RtuResponse> RtuMaster::ReceiveResponse(uint8_t expected_slave_id, uint32_t timeout_ms) {
@@ -34,7 +34,7 @@ std::optional<RtuResponse> RtuMaster::ReceiveResponse(uint8_t expected_slave_id,
   if (adu.unit_id != expected_slave_id) {
     return {};
   }
-  return RtuResponse(adu.unit_id, std::span<const uint8_t>(adu.pdu.data(), adu.pdu.size()));
+  return RtuResponse(adu.unit_id, core::Span<const uint8_t>(adu.pdu.data(), adu.pdu.size()));
 }
 
 }  // namespace supermb

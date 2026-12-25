@@ -54,8 +54,8 @@ Quick example using POSIX (Linux):
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include <poll.h>
+#include "super_modbus/transport/byte_transport.hpp"
 
 class PosixSerialTransport : public supermb::ByteTransport {
   int fd_;
@@ -66,15 +66,18 @@ public:
     // Configure termios settings...
   }
 
-  int Read(std::span<uint8_t> buffer) override {
+  int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override {
+    pollfd watched{fd_, POLLIN, 0};
+    const int wait = timeout_ms == supermb::kWaitForever ? -1 : static_cast<int>(timeout_ms);
+    if (poll(&watched, 1, wait) <= 0) {
+      return 0;  // nothing arrived in time
+    }
     return read(fd_, buffer.data(), buffer.size());
   }
 
-  int Write(std::span<uint8_t const> data) override {
+  int Write(supermb::core::ByteView data) override {
     return write(fd_, data.data(), data.size());
   }
-
-  // ... implement other methods
 };
 ```
 

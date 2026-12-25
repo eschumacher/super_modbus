@@ -16,14 +16,13 @@
 
 #pragma once
 
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include "super_modbus/transport/byte_transport.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
 
 #ifdef __linux__
+#include "posix_wait.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -73,60 +72,32 @@ class TcpConnectionTransport : public ByteTransport {
 
   [[nodiscard]] bool IsOpen() const { return fd_ >= 0; }
 
-  // ByteReader interface
-  int Read(std::span<uint8_t> buffer) override {
+  int Read(core::ByteSpan buffer, uint32_t timeout_ms) override {
 #ifdef __linux__
     if (fd_ < 0) {
       return -1;
     }
-    ssize_t n = ::read(fd_, buffer.data(), buffer.size());
-    if (n < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        return 0;
-      }
-      Close();
-      return -1;
+    const int ready = WaitReadable(fd_, timeout_ms);
+    if (ready == 0) {
+      return 0;
     }
-    if (n == 0) {
-      Close();  // EOF / client disconnected
+    const ssize_t n = ready < 0 ? -1 : ::read(fd_, buffer.data(), buffer.size());
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      return 0;
+    }
+    if (n <= 0) {
+      Close();  // an error, or the other side has closed the connection
+      return -1;
     }
     return static_cast<int>(n);
 #else
     (void)buffer;
+    (void)timeout_ms;
     return -1;
 #endif
   }
 
-  [[nodiscard]] bool HasData() const override {
-#ifdef __linux__
-    if (fd_ < 0) {
-      return false;
-    }
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(fd_, &fds);
-    struct timeval tv = {0, 0};
-    return ::select(fd_ + 1, &fds, nullptr, nullptr, &tv) > 0;
-#else
-    return false;
-#endif
-  }
-
-  [[nodiscard]] size_t AvailableBytes() const override {
-#ifdef __linux__
-    if (fd_ < 0) {
-      return 0;
-    }
-    int n = 0;
-    if (::ioctl(fd_, FIONREAD, &n) == 0 && n > 0) {
-      return static_cast<size_t>(n);
-    }
-#endif
-    return 0;
-  }
-
-  // ByteWriter interface
-  int Write(std::span<const uint8_t> data) override {
+  int Write(core::ByteView data) override {
 #ifdef __linux__
     if (fd_ < 0) {
       return -1;

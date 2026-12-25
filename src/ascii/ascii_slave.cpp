@@ -11,8 +11,9 @@ bool AsciiSlave::ProcessIncomingFrame(ByteTransport &transport, uint32_t timeout
   return detail::ServeFrame<core::AsciiFraming>(server_, bank_, id_, transport, timeout_ms);
 }
 
-bool AsciiSlave::Poll(ByteTransport &transport) {
-  return ProcessIncomingFrame(transport, detail::kPollTimeoutMs);
+bool AsciiSlave::Poll(ByteTransport &transport, uint32_t wait_ms) {
+  return detail::ServeFrame<core::AsciiFraming>(server_, bank_, id_, transport, detail::kPollTimeoutMs, false,
+                                                &wait_ms);
 }
 
 }  // namespace supermb

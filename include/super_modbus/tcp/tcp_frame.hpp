@@ -2,13 +2,13 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 #include "../common/exception_code.hpp"
 #include "../common/function_code.hpp"
 #include "../common/wire_format_options.hpp"
 #include "tcp_request.hpp"
 #include "tcp_response.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -45,7 +45,7 @@ class TcpFrame {
    * @param byte_order Byte order used for 16-bit values in PDU (default: BigEndian)
    * @return Parsed request if frame is valid, empty optional otherwise
    */
-  [[nodiscard]] static std::optional<TcpRequest> DecodeRequest(std::span<const uint8_t> frame,
+  [[nodiscard]] static std::optional<TcpRequest> DecodeRequest(core::Span<const uint8_t> frame,
                                                                ByteOrder byte_order = ByteOrder::BigEndian);
 
   /**
@@ -53,7 +53,7 @@ class TcpFrame {
    * @param frame Complete TCP frame including MBAP header
    * @return Parsed response if frame is valid, empty optional otherwise
    */
-  [[nodiscard]] static std::optional<TcpResponse> DecodeResponse(std::span<const uint8_t> frame);
+  [[nodiscard]] static std::optional<TcpResponse> DecodeResponse(core::Span<const uint8_t> frame);
 
   /**
    * @brief Get the minimum frame size for a given function code
@@ -67,14 +67,14 @@ class TcpFrame {
    * @param frame Partial or complete frame
    * @return true if frame has minimum size for a request, false otherwise
    */
-  [[nodiscard]] static bool IsRequestFrameComplete(std::span<const uint8_t> frame);
+  [[nodiscard]] static bool IsRequestFrameComplete(core::Span<const uint8_t> frame);
 
   /**
    * @brief Check if a response frame appears complete
    * @param frame Partial or complete frame
    * @return true if frame has minimum size for a response, false otherwise
    */
-  [[nodiscard]] static bool IsResponseFrameComplete(std::span<const uint8_t> frame);
+  [[nodiscard]] static bool IsResponseFrameComplete(core::Span<const uint8_t> frame);
 
  private:
   static constexpr size_t kMbapHeaderSize = 7;  // Transaction ID(2) + Protocol ID(2) + Length(2) + Unit ID(1)

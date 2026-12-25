@@ -1,7 +1,6 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -145,7 +144,7 @@ std::optional<std::vector<float>> MasterBase::ReadFloats(uint8_t unit_id, uint16
   return values;
 }
 
-bool MasterBase::WriteFloats(uint8_t unit_id, uint16_t start_address, std::span<const float> values) {
+bool MasterBase::WriteFloats(uint8_t unit_id, uint16_t start_address, core::Span<const float> values) {
   if (values.empty()) {
     return true;
   }
@@ -173,12 +172,12 @@ bool MasterBase::WriteSingleCoil(uint8_t unit_id, uint16_t address, bool value) 
   return Write(unit_id, Pdu(pdu, core::BuildWriteSingleCoil(address, value, options_.byte_order, pdu)));
 }
 
-bool MasterBase::WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, std::span<const uint16_t> values) {
+bool MasterBase::WriteMultipleRegisters(uint8_t unit_id, uint16_t start_address, core::Span<const uint16_t> values) {
   PduBuffer pdu;
   return Write(unit_id, Pdu(pdu, core::BuildWriteMultipleRegisters(start_address, values, options_.byte_order, pdu)));
 }
 
-bool MasterBase::WriteMultipleCoils(uint8_t unit_id, uint16_t start_address, std::span<const bool> values) {
+bool MasterBase::WriteMultipleCoils(uint8_t unit_id, uint16_t start_address, core::Span<const bool> values) {
   PduBuffer pdu;
   return Write(unit_id, Pdu(pdu, core::BuildWriteMultipleCoils(start_address, values, options_.byte_order, pdu)));
 }
@@ -200,7 +199,7 @@ std::optional<uint8_t> MasterBase::ReadExceptionStatus(uint8_t unit_id) {
 }
 
 std::optional<std::vector<uint8_t>> MasterBase::Diagnostics(uint8_t unit_id, uint16_t sub_function_code,
-                                                            std::span<const uint8_t> data) {
+                                                            core::Span<const uint8_t> data) {
   PduBuffer request;
   const size_t size = core::BuildDiagnostics(sub_function_code, data, options_.byte_order, request);
   core::ByteView response;
@@ -255,7 +254,7 @@ std::optional<std::vector<uint8_t>> MasterBase::ReportSlaveID(uint8_t unit_id) {
 
 std::optional<std::vector<uint16_t>> MasterBase::ReadWriteMultipleRegisters(uint8_t unit_id, uint16_t read_start,
                                                                             uint16_t read_count, uint16_t write_start,
-                                                                            std::span<const uint16_t> write_values) {
+                                                                            core::Span<const uint16_t> write_values) {
   PduBuffer request;
   const size_t size =
       core::BuildReadWriteRegisters(read_start, read_count, write_start, write_values, options_.byte_order, request);
@@ -281,7 +280,7 @@ std::optional<std::vector<uint16_t>> MasterBase::ReadFIFOQueue(uint8_t unit_id, 
 }
 
 std::optional<FileRecordMap> MasterBase::ReadFileRecord(
-    uint8_t unit_id, std::span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records) {
+    uint8_t unit_id, core::Span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records) {
   std::vector<core::FileRecordRef> records;
   records.reserve(file_records.size());
   for (const auto &[file, record, length] : file_records) {
@@ -310,7 +309,7 @@ std::optional<FileRecordMap> MasterBase::ReadFileRecord(
 }
 
 bool MasterBase::WriteFileRecord(uint8_t unit_id,
-                                 std::span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
+                                 core::Span<const std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records) {
   PduBuffer request;
   size_t size = 0;
   for (const auto &[file, record, values] : file_records) {

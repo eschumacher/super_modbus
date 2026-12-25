@@ -22,7 +22,7 @@ std::optional<RtuResponse> AsciiMaster::SendRequest(const RtuRequest &request, u
   if (response.empty()) {  // broadcast: sent, and nobody answers
     return RtuResponse(request.GetSlaveId(), request.GetFunctionCode());
   }
-  return RtuResponse(request.GetSlaveId(), std::span<const uint8_t>(response.data(), response.size()));
+  return RtuResponse(request.GetSlaveId(), core::Span<const uint8_t>(response.data(), response.size()));
 }
 
 }  // namespace supermb

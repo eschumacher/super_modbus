@@ -15,12 +15,10 @@
 
 #include "tcp_transport.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
-#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <thread>
 #ifdef __linux__
 #include <unistd.h>
 #endif
@@ -124,14 +122,14 @@ int main(int argc, const char *argv[]) {
     uint32_t client_requests = 0;
 
     while (g_running && transport.IsOpen()) {
-      if (slave.Poll(transport)) {
+      // Waits in the socket for up to 100 ms, so a request is served the moment it arrives
+      if (slave.Poll(transport, 100)) {
         ++client_requests;
         ++total_requests;
         if (total_requests % 10 == 0) {
           std::cout << "Processed " << total_requests << " requests\n";
         }
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
     std::cout << "Client disconnected (processed " << client_requests << " requests)\n";

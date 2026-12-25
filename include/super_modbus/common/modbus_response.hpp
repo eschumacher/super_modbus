@@ -1,10 +1,10 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include <vector>
 #include "exception_code.hpp"
 #include "function_code.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -45,7 +45,7 @@ class ModbusResponse {
   explicit ModbusResponse(FunctionCode function_code)
       : function_code_(function_code) {}
   /** @brief From a PDU, which must not be empty. */
-  explicit ModbusResponse(std::span<const uint8_t> pdu)
+  explicit ModbusResponse(core::Span<const uint8_t> pdu)
       : function_code_(static_cast<FunctionCode>(pdu[0] & kFunctionCodeMask)) {
     if ((pdu[0] & kExceptionFunctionCodeMask) != 0) {
       exception_code_ = pdu.size() > 1 ? static_cast<ExceptionCode>(pdu[1]) : ExceptionCode::kNone;

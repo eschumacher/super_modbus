@@ -30,7 +30,7 @@ TEST(MemoryTransport, ReadAllData) {
   transport.SetReadData(test_data);
 
   uint8_t buffer[10] = {0};
-  int bytes_read = transport.Read(buffer);
+  int bytes_read = transport.ReadAvailable(buffer);
 
   EXPECT_EQ(bytes_read, 3);
   EXPECT_EQ(buffer[0], 0x01);
@@ -46,7 +46,7 @@ TEST(MemoryTransport, ReadPartialData) {
   transport.SetReadData(test_data);
 
   uint8_t buffer[3] = {0};
-  int bytes_read = transport.Read(buffer);
+  int bytes_read = transport.ReadAvailable(buffer);
 
   EXPECT_EQ(bytes_read, 3);
   EXPECT_EQ(buffer[0], 0x01);
@@ -62,15 +62,15 @@ TEST(MemoryTransport, ReadMultipleTimes) {
   transport.SetReadData(test_data);
 
   uint8_t buffer1[2] = {0};
-  int bytes1 = transport.Read(buffer1);
+  int bytes1 = transport.ReadAvailable(buffer1);
   EXPECT_EQ(bytes1, 2);
 
   uint8_t buffer2[2] = {0};
-  int bytes2 = transport.Read(buffer2);
+  int bytes2 = transport.ReadAvailable(buffer2);
   EXPECT_EQ(bytes2, 2);
 
   uint8_t buffer3[2] = {0};
-  int bytes3 = transport.Read(buffer3);
+  int bytes3 = transport.ReadAvailable(buffer3);
   EXPECT_EQ(bytes3, 1);
 
   EXPECT_EQ(buffer1[0], 0x01);
@@ -87,7 +87,7 @@ TEST(MemoryTransport, ReadEmptyBuffer) {
 
   // Can't create span from zero-sized array, use empty vector instead
   std::vector<uint8_t> empty_buffer;
-  int bytes_read = transport.Read(empty_buffer);
+  int bytes_read = transport.ReadAvailable(empty_buffer);
 
   EXPECT_EQ(bytes_read, 0);
   EXPECT_TRUE(transport.HasData());
@@ -99,13 +99,13 @@ TEST(MemoryTransport, ReadBeyondEnd) {
   transport.SetReadData(test_data);
 
   uint8_t buffer[10] = {0};
-  int bytes_read = transport.Read(buffer);
+  int bytes_read = transport.ReadAvailable(buffer);
 
   EXPECT_EQ(bytes_read, 2);
   EXPECT_FALSE(transport.HasData());
 
   // Try to read again
-  int bytes_read2 = transport.Read(buffer);
+  int bytes_read2 = transport.ReadAvailable(buffer);
   EXPECT_EQ(bytes_read2, 0);
 }
 
@@ -178,7 +178,7 @@ TEST(MemoryTransport, ResetReadPosition) {
 
   // Read some data
   uint8_t buffer[3] = {0};
-  (void)transport.Read(buffer);
+  (void)transport.ReadAvailable(buffer);
   EXPECT_EQ(transport.AvailableBytes(), 2);
 
   // Reset position
@@ -187,7 +187,7 @@ TEST(MemoryTransport, ResetReadPosition) {
 
   // Read again from beginning
   uint8_t buffer2[3] = {0};
-  int bytes = transport.Read(buffer2);
+  int bytes = transport.ReadAvailable(buffer2);
   EXPECT_EQ(bytes, 3);
   EXPECT_EQ(buffer2[0], 0x01);
   EXPECT_EQ(buffer2[1], 0x02);
@@ -201,7 +201,7 @@ TEST(MemoryTransport, SetReadDataOverwrites) {
 
   // Read some
   uint8_t buffer[2] = {0};
-  (void)transport.Read(buffer);
+  (void)transport.ReadAvailable(buffer);
 
   // Set new data - should reset position
   std::vector<uint8_t> test_data2{0xAA, 0xBB, 0xCC, 0xDD};
@@ -209,7 +209,7 @@ TEST(MemoryTransport, SetReadDataOverwrites) {
 
   EXPECT_EQ(transport.AvailableBytes(), 4);
   uint8_t buffer2[4] = {0};
-  int bytes = transport.Read(buffer2);
+  int bytes = transport.ReadAvailable(buffer2);
   EXPECT_EQ(bytes, 4);
   EXPECT_EQ(buffer2[0], 0xAA);
   EXPECT_EQ(buffer2[1], 0xBB);
@@ -228,7 +228,7 @@ TEST(MemoryTransport, LargeData) {
   EXPECT_EQ(transport.AvailableBytes(), 1000);
 
   uint8_t buffer[1000];
-  int bytes_read = transport.Read(buffer);
+  int bytes_read = transport.ReadAvailable(buffer);
   EXPECT_EQ(bytes_read, 1000);
 
   for (size_t i = 0; i < 1000; ++i) {
@@ -249,7 +249,7 @@ TEST(MemoryTransport, ReadWriteIndependence) {
 
   // Read should not affect write buffer
   uint8_t buffer[3] = {0};
-  (void)transport.Read(buffer);
+  (void)transport.ReadAvailable(buffer);
 
   auto written = transport.GetWrittenData();
   ASSERT_EQ(written.size(), 3);  // ASSERT to prevent OOB access if wrong

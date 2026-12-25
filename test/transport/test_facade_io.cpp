@@ -5,7 +5,6 @@
 #include <deque>
 #include <functional>
 #include <gtest/gtest.h>
-#include <span>
 #include <thread>
 #include <vector>
 #include "super_modbus/ascii/ascii_master.hpp"
@@ -23,14 +22,14 @@ namespace {
 using Queue = std::deque<uint8_t>;
 
 /** @brief One end of an in-memory cable that delivers at most `chunk` bytes per read. */
-class Cable : public ByteTransport {
+class Cable : public PollingTransport {
  public:
   Cable(Queue &rx, Queue &tx, size_t chunk)
       : rx_(rx),
         tx_(tx),
         chunk_(chunk) {}
 
-  int Read(std::span<uint8_t> buffer) override {
+  int ReadAvailable(supermb::core::Span<uint8_t> buffer) override {
     if (rx_.empty() && on_starved) {
       on_starved();
     }
@@ -39,18 +38,10 @@ class Cable : public ByteTransport {
     rx_.erase(rx_.begin(), rx_.begin() + static_cast<std::ptrdiff_t>(count));
     return static_cast<int>(count);
   }
-  bool HasData() const override {
-    if (rx_.empty() && on_starved) {
-      on_starved();
-    }
-    return !rx_.empty();
-  }
-  size_t AvailableBytes() const override { return rx_.size(); }
-  int Write(std::span<const uint8_t> data) override {
+  int Write(supermb::core::Span<const uint8_t> data) override {
     tx_.insert(tx_.end(), data.begin(), data.end());
     return static_cast<int>(data.size());
   }
-  bool Flush() override { return true; }
 
   std::function<void()> on_starved;  // lets the other end run
 

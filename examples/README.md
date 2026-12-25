@@ -82,16 +82,17 @@ The library never opens a port or a socket. These headers are working `ByteTrans
 | `tcp_transport.hpp` | Connected TCP socket, plus `TcpConnect()` and `TcpListen()` |
 | `udp_transport.hpp` | UDP client; use it with `TcpMaster`, since Modbus UDP uses the TCP frame format |
 
-A transport is five functions:
+All three wait for bytes in the kernel (`posix_wait.hpp`), so nothing sleeps and a reply is seen the moment it arrives.
+
+A transport is two functions, plus `Flush()` if it buffers what it writes:
 
 ```cpp
 class MyTransport : public supermb::ByteTransport {
  public:
-  int Read(std::span<uint8_t> buffer) override;        // bytes read, 0 if none are waiting, negative on error
-  int Write(std::span<const uint8_t> data) override;   // bytes written, negative on error
-  bool Flush() override;
-  bool HasData() const override;
-  size_t AvailableBytes() const override;
+  // Bytes read; 0 if none arrived within timeout_ms; negative on error or when the other side closed
+  int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override;
+  // Bytes written; negative on error
+  int Write(supermb::core::ByteView data) override;
 };
 ```
 

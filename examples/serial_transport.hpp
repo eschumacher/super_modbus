@@ -18,14 +18,13 @@
 
 #pragma once
 
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include "super_modbus/transport/byte_transport.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
 
 #ifdef __linux__
+#include "posix_wait.hpp"
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -112,57 +111,23 @@ class SerialTransport : public ByteTransport {
     return Open();
   }
 
-  // ByteReader interface
-  int Read(std::span<uint8_t> buffer) override {
+  int Read(core::ByteSpan buffer, uint32_t timeout_ms) override {
     if (fd_ < 0) {
       return -1;
     }
-
-    ssize_t bytes_read = ::read(fd_, buffer.data(), buffer.size());
+    const int ready = WaitReadable(fd_, timeout_ms);
+    if (ready <= 0) {
+      return ready;
+    }
+    const ssize_t bytes_read = ::read(fd_, buffer.data(), buffer.size());
     if (bytes_read < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        return 0;  // No data available, not an error
-      }
-      return -1;  // Error
+      return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
     }
-    return static_cast<int>(bytes_read);
+    // Readable with nothing to read: the other end of the line has gone (a pseudo-terminal whose peer closed)
+    return bytes_read == 0 ? -1 : static_cast<int>(bytes_read);
   }
 
-  bool HasData() const override {
-    if (fd_ < 0) {
-      return false;
-    }
-
-#ifdef __linux__
-    int bytes_available = 0;
-    if (::ioctl(fd_, FIONREAD, &bytes_available) == 0) {
-      return bytes_available > 0;
-    }
-#endif
-    // Fallback: try to peek at data using select
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(fd_, &read_fds);
-    struct timeval timeout = {0, 0};
-    return ::select(fd_ + 1, &read_fds, nullptr, nullptr, &timeout) > 0;
-  }
-
-  size_t AvailableBytes() const override {
-    if (fd_ < 0) {
-      return 0;
-    }
-
-#ifdef __linux__
-    int bytes_available = 0;
-    if (::ioctl(fd_, FIONREAD, &bytes_available) == 0) {
-      return static_cast<size_t>(bytes_available);
-    }
-#endif
-    return 0;
-  }
-
-  // ByteWriter interface
-  int Write(std::span<const uint8_t> data) override {
+  int Write(core::ByteView data) override {
     if (fd_ < 0) {
       return -1;
     }

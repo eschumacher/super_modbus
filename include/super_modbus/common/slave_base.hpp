@@ -2,12 +2,12 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 #include "../core/server.hpp"
 #include "address_span.hpp"
 #include "register_bank.hpp"
 #include "wire_format_options.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -75,7 +75,7 @@ class SlaveBase {
   ~SlaveBase() = default;
 
   /** @brief Execute a request PDU and return the response PDU. */
-  [[nodiscard]] std::vector<uint8_t> ExecutePdu(std::span<const uint8_t> request) {
+  [[nodiscard]] std::vector<uint8_t> ExecutePdu(core::Span<const uint8_t> request) {
     std::vector<uint8_t> response(core::kMaxPduSize);
     response.resize(server_.ProcessPdu(bank_, request, response));
     return response;

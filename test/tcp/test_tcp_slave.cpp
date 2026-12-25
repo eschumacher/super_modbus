@@ -137,7 +137,7 @@ TEST(TCPSlave, ProcessIncomingFrame_UnitZeroWrite_Answered) {
   EXPECT_EQ(slave.GetHoldingRegister(0), 0x1234);
 
   auto written = transport.GetWrittenData();
-  auto response = TcpFrame::DecodeResponse(std::span<const uint8_t>(written.data(), written.size()));
+  auto response = TcpFrame::DecodeResponse(supermb::core::Span<const uint8_t>(written.data(), written.size()));
   ASSERT_TRUE(response.has_value());
   EXPECT_EQ(response->GetUnitId(), 0);  // the id the client used
   EXPECT_EQ(response->GetTransactionId(), 1);
@@ -160,7 +160,7 @@ TEST(TCPSlave, ProcessIncomingFrame_UnitZeroRead_Answered) {
 
   EXPECT_TRUE(slave.ProcessIncomingFrame(transport, 100));
   auto written = transport.GetWrittenData();
-  auto response = TcpFrame::DecodeResponse(std::span<const uint8_t>(written.data(), written.size()));
+  auto response = TcpFrame::DecodeResponse(supermb::core::Span<const uint8_t>(written.data(), written.size()));
   ASSERT_TRUE(response.has_value());
   EXPECT_EQ(response->GetData(), (std::vector<uint8_t>{0x02, 0x12, 0x34}));
 }

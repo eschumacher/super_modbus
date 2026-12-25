@@ -44,7 +44,7 @@ TEST(TCPFrame, EncodeDecodeResponse) {
   static constexpr uint8_t kUnitId{3};
 
   TcpResponse response{kTransactionId, kUnitId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x0A);  // Byte count
   response.EmplaceBack(0x12);  // High byte of first register
   response.EmplaceBack(0x34);  // Low byte of first register
@@ -57,7 +57,7 @@ TEST(TCPFrame, EncodeDecodeResponse) {
   EXPECT_EQ(decoded->GetTransactionId(), kTransactionId);
   EXPECT_EQ(decoded->GetUnitId(), kUnitId);
   EXPECT_EQ(decoded->GetFunctionCode(), FunctionCode::kReadHR);
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = decoded->GetData();
   ASSERT_EQ(data.size(), 3);
@@ -170,7 +170,7 @@ TEST(TCPFrame, WriteSingleRegisterRoundTrip) {
   static constexpr uint16_t kTransactionId{100};
   static constexpr uint8_t kUnitId{1};
   static constexpr uint16_t kAddress{50};
-  static constexpr int16_t kValue{1234};
+  static constexpr uint16_t kValue{1234};
 
   TcpRequest request{{kTransactionId, kUnitId, FunctionCode::kWriteSingleReg}};
   request.SetWriteSingleRegisterData(kAddress, kValue);
@@ -186,7 +186,7 @@ TEST(TCPFrame, WriteSingleRegisterRoundTrip) {
   auto data = decoded->GetData();
   ASSERT_EQ(data.size(), 4);
   uint16_t address = supermb::MakeInt16(data[1], data[0]);
-  int16_t value = supermb::MakeInt16(data[3], data[2]);
+  uint16_t value = supermb::MakeInt16(data[3], data[2]);
   EXPECT_EQ(address, kAddress);
   EXPECT_EQ(value, kValue);
 }

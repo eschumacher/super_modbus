@@ -25,7 +25,7 @@ TEST(TCPMaster, ReadHoldingRegisters) {
 
   // Master starts with transaction ID 1, so first request will use 1
   TcpResponse response{1, kUnitId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x0A);  // Byte count (5 registers * 2)
   response.EmplaceBack(0x00);  // High byte of register 0
   response.EmplaceBack(0x01);  // Low byte of register 0
@@ -58,7 +58,7 @@ TEST(TCPMaster, WriteSingleRegister) {
   TcpMaster master{transport};
 
   TcpResponse response{1, kUnitId, FunctionCode::kWriteSingleReg};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x00);  // High byte of address
   response.EmplaceBack(0x32);  // Low byte of address (50)
   response.EmplaceBack(0x04);  // High byte of value
@@ -78,7 +78,7 @@ TEST(TCPMaster, ReadCoils) {
   TcpMaster master{transport};
 
   TcpResponse response{1, kUnitId, FunctionCode::kReadCoils};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x01);  // Byte count
   response.EmplaceBack(0xAA);  // Coils: 10101010 (bit 0=0, bit 1=1, bit 2=0, etc.)
 
@@ -105,7 +105,7 @@ TEST(TCPMaster, WriteSingleCoil) {
   TcpMaster master{transport};
 
   TcpResponse response{1, kUnitId, FunctionCode::kWriteSingleCoil};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x00);  // High byte of address
   response.EmplaceBack(0x0A);  // Low byte of address (10)
   response.EmplaceBack(0xFF);  // High byte of value (ON)
@@ -142,7 +142,7 @@ TEST(TCPMaster, SendRequest) {
   TcpRequest request{{transaction_id, kUnitId, FunctionCode::kReadExceptionStatus}};
 
   TcpResponse response{transaction_id, kUnitId, FunctionCode::kReadExceptionStatus};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x42);  // Exception status
 
   auto frame = TcpFrame::EncodeResponse(response);
@@ -152,7 +152,7 @@ TEST(TCPMaster, SendRequest) {
   auto result = master.SendRequest(request, 100);
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->GetUnitId(), kUnitId);
-  EXPECT_EQ(result->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(result->GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(result->GetData()[0], 0x42);
 }
 
@@ -163,7 +163,7 @@ TEST(TCPMaster, ReceiveResponse) {
   TcpMaster master{transport};
 
   TcpResponse response{kTransactionId, kUnitId, FunctionCode::kReadExceptionStatus};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x42);
 
   auto frame = TcpFrame::EncodeResponse(response);
@@ -184,7 +184,7 @@ TEST(TCPMaster, ReceiveResponseWrongTransactionId) {
   TcpMaster master{transport};
 
   TcpResponse response{kTransactionId, kUnitId, FunctionCode::kReadExceptionStatus};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
 
   auto frame = TcpFrame::EncodeResponse(response);
   transport.SetReadData(frame);

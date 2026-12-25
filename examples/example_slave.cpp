@@ -1,68 +1,142 @@
 /**
  * @file example_slave.cpp
- * @brief Example Modbus RTU Slave/Server implementation
+ * @brief A Modbus TCP slave (server) with an application behind it: a simulated thermostat
  *
- * This example demonstrates how to use the Super Modbus library as a Modbus RTU Slave.
- * The slave processes incoming Modbus requests and responds appropriately.
+ *   ./example_slave [port]            (default 5502; 502 is the standard port but needs root)
  *
- * To use this with real hardware, implement a ByteTransport for your serial port.
+ * What a client sees:
+ *
+ *   holding register 0   setpoint in tenths of a degree (read/write, starts at 200 = 20.0)
+ *   holding registers 1-99   free for the client to use
+ *   input register 0     measured temperature in tenths of a degree
+ *   input register 1     seconds since start
+ *   coil 0               heating enabled (read/write)
+ *   coils 1-15           free for the client to use
+ *   discrete inputs 0-7  status bits; 0 = heater is on
+ *
+ * Try it with ./example_master tcp 127.0.0.1 5502, or with mbpoll:
+ *
+ *   mbpoll -m tcp -p 5502 -a 1 -0 -t 3 -r 0 -c 2 -1 127.0.0.1      # temperature, uptime
+ *   mbpoll -m tcp -p 5502 -a 1 -0 -t 4 -r 0 -1 127.0.0.1 250       # setpoint 25.0
+ *
+ * The slave object holds the registers. The application reads what clients wrote (GetHoldingRegister, GetCoil) and
+ * publishes its own values (SetInputRegister, SetDiscreteInput) between requests. One client is served at a time;
+ * for many at once, see example_tcp_server.cpp.
  */
 
-#include <iostream>
-#include <thread>
 #include <chrono>
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include "super_modbus/tcp/tcp_slave.hpp"
+#include "tcp_transport.hpp"
 
-// For real hardware, use a ByteTransport (e.g. SerialTransport from examples).
+namespace {
 
-int main() {
-  using supermb::AddressSpan;
-  using supermb::MemoryTransport;
-  using supermb::RtuSlave;
+volatile std::sig_atomic_t g_stop = 0;
 
-  // Create a Modbus slave with ID 1
-  RtuSlave slave(1);
+void OnSignal(int /*signal*/) {
+  g_stop = 1;
+}
 
-  // Configure the slave's address space
-  std::cout << "Configuring slave address space...\n";
+/** @brief The "process": a room that warms up while the heater is on and cools down otherwise. */
+class Thermostat {
+ public:
+  explicit Thermostat(supermb::TcpSlave &slave)
+      : slave_(slave) {
+    slave_.AddHoldingRegisters({0, 100});
+    slave_.AddInputRegisters({0, 2});
+    slave_.AddCoils({0, 16});
+    slave_.AddDiscreteInputs({0, 8});
+    slave_.SetHoldingRegister(0, 200);
+    slave_.SetCoil(0, true);
+    Publish();
+  }
 
-  // Add holding registers (read/write) at addresses 0-99
-  slave.AddHoldingRegisters({0, 100});
-  std::cout << "  Added holding registers: 0-99\n";
+  /** @brief Advance the simulation; call regularly. */
+  void Step() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_step_ < std::chrono::milliseconds(100)) {
+      return;
+    }
+    last_step_ = now;
 
-  // Add input registers (read-only) at addresses 0-49
-  slave.AddInputRegisters({0, 50});
-  std::cout << "  Added input registers: 0-49\n";
+    // What the client asked for
+    const int setpoint = slave_.GetHoldingRegister(0).value_or(0);
+    const bool enabled = slave_.GetCoil(0).value_or(false);
 
-  // Add coils (read/write) at addresses 0-99
-  slave.AddCoils({0, 100});
-  std::cout << "  Added coils: 0-99\n";
+    // Switch with a little hysteresis, then let the room follow
+    if (!enabled || temperature_ > setpoint + 2) {
+      heating_ = false;
+    } else if (temperature_ < setpoint - 2) {
+      heating_ = true;
+    }
+    temperature_ += heating_ ? 1 : -1;
+    if (temperature_ < 150) {
+      temperature_ = 150;  // the room does not get colder than 15.0
+    }
+    Publish();
+  }
 
-  // Add discrete inputs (read-only) at addresses 0-49
-  slave.AddDiscreteInputs({0, 50});
-  std::cout << "  Added discrete inputs: 0-49\n";
+ private:
+  void Publish() {
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(last_step_ - started_).count();
+    slave_.SetInputRegister(0, static_cast<uint16_t>(temperature_));
+    slave_.SetInputRegister(1, static_cast<uint16_t>(uptime));
+    slave_.SetDiscreteInput(0, heating_);
+  }
 
-  // Set up FIFO queue at address 0
-  std::vector<int16_t> fifo_data{0x1111, 0x2222, 0x3333};
-  slave.SetFIFOQueue(0, fifo_data);
-  std::cout << "  Set up FIFO queue at address 0 with " << fifo_data.size() << " entries\n";
+  supermb::TcpSlave &slave_;
+  int temperature_{180};
+  bool heating_{false};
+  std::chrono::steady_clock::time_point started_{std::chrono::steady_clock::now()};
+  std::chrono::steady_clock::time_point last_step_{started_};
+};
 
-  [[maybe_unused]] MemoryTransport transport;
+}  // namespace
 
-  std::cout << "\nSlave ready! Waiting for Modbus requests...\n";
-  std::cout << "With real hardware, run slave.Poll(transport) in a loop.\n\n";
+int main(int argc, const char *argv[]) {
+  const auto port = static_cast<uint16_t>(argc > 1 ? std::atoi(argv[1]) : 5502);
+  std::signal(SIGINT, OnSignal);
+  std::signal(SIGTERM, OnSignal);
 
-  std::cout << "Example: Processing a read holding registers request...\n";
-  // Normally frames come from transport; here we show Process() directly.
-  std::cout << "\nIn production, use slave.Poll(transport) or ProcessIncomingFrame().\n";
+  const int listener = supermb::TcpListen("0.0.0.0", port);
+  if (listener < 0) {
+    std::cerr << "Cannot listen on port " << port << "\n";
+    return 1;
+  }
 
-  std::cout << "\nSlave configuration complete!\n";
-  std::cout << "To use with real hardware:\n";
-  std::cout << "  1. Implement ByteTransport for your serial port\n";
-  std::cout << "  2. Create RtuSlave with your transport\n";
-  std::cout << "  3. Poll transport in a loop: slave.Poll(transport)\n";
-  std::cout << "  4. Or use: slave.ProcessIncomingFrame(transport, timeout_ms)\n";
+  supermb::TcpSlave slave(1);
+  slave.SetAcceptAnyUnitId(true);  // there is one device behind this port, whatever unit id a client is set to
+  Thermostat thermostat(slave);
+  std::cout << "Thermostat listening on port " << port << ". Ctrl+C to stop." << std::endl;
 
+  while (g_stop == 0) {
+    thermostat.Step();
+
+    // Wait up to 50 ms for a client, so the simulation keeps running while nobody is connected
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(listener, &readable);
+    timeval wait = {0, 50000};
+    if (::select(listener + 1, &readable, nullptr, nullptr, &wait) <= 0) {
+      continue;
+    }
+    supermb::TcpConnectionTransport client(::accept(listener, nullptr, nullptr));
+    std::cout << "Client connected" << std::endl;
+
+    while (g_stop == 0 && client.IsOpen()) {
+      // Serve a request if one is waiting. Poll() returns at once when there is none, so the application gets its turn
+      if (!slave.Poll(client)) {
+        timeval pause = {0, 2000};
+        ::select(0, nullptr, nullptr, nullptr, &pause);
+      }
+      thermostat.Step();
+    }
+    std::cout << "Client disconnected" << std::endl;
+  }
+
+  ::close(listener);
   return 0;
 }

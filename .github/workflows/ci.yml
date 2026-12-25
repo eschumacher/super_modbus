@@ -19,8 +19,9 @@ jobs:
 
     - name: Install clang-format
       run: |
-        sudo apt-get update
-        sudo apt-get install -y clang-format
+        # Pinned, because clang-format versions format the same code differently. Use the same one locally:
+        # pipx install clang-format==21.1.8
+        pipx install clang-format==21.1.8
         clang-format --version
 
     - name: Check code formatting
@@ -59,34 +60,17 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc llvm clang clang-tidy
+        sudo apt-get install -y cmake build-essential clang clang-tidy
 
     - name: Configure CMake
-      run: |
-        mkdir -p build
-        cd build
-        cmake .. -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON -DPROFILING=OFF
-        # Generate compile_commands.json for clang-tidy
-
-    - name: Build (for compile_commands.json)
-      run: |
-        cd build
-        make -j$(nproc) 2>&1 | head -100
+      run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
 
     - name: Run clang-tidy
       run: |
-        cd build
-        # -I../include/super_modbus ensures headers are found when using compile_commands.json from build/
-        find ../src ../include ../test -type f \( -name "*.cpp" -o -name "*.hpp" \) \
-          -exec clang-tidy {} -p . -- -std=c++20 -I../include/super_modbus \; || true
-        # Note: clang-tidy warnings don't fail the build, but output is visible
-
-    - name: Run clang-tidy with errors as warnings
-      continue-on-error: true
-      run: |
-        cd build
-        find ../src ../include ../test -type f \( -name "*.cpp" -o -name "*.hpp" \) \
-          -exec clang-tidy {} -p . -warnings-as-errors='*' -- -std=c++20 -I../include/super_modbus \;
+        # .clang-tidy names the checks that are errors (the ones that find defects) and fail this step;
+        # everything else is printed as advice
+        find src -name '*.cpp' -print0 | xargs -0 -n 4 -P "$(nproc)" \
+          clang-tidy -p build --quiet --header-filter='.*/(include/super_modbus|src)/.*'
 
   cppcheck:
     name: Static Analysis (cppcheck)
@@ -129,6 +113,7 @@ jobs:
             --suppress=unreadVariable \
             --suppress=noExplicitConstructor \
             --suppress=unassignedVariable \
+            --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
             --std=c++20 \
             -i build/_deps \
@@ -154,6 +139,7 @@ jobs:
             --suppress=unreadVariable \
             --suppress=noExplicitConstructor \
             --suppress=unassignedVariable \
+            --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
             --std=c++20 \
             -i build/ \
@@ -186,11 +172,6 @@ jobs:
         cd build
         make -j$(nproc)
 
-    - name: Run unit tests
-      run: |
-        cd build
-        ctest --output-on-failure --label-regex "unit|basic"
-
     - name: Run all tests
       run: |
         cd build
@@ -208,12 +189,12 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-run_tests || true
+        make coverage-super_modbus_tests || true
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-run_tests.info
+        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
         flags: gcc-tests
         name: codecov-gcc
         fail_ci_if_error: false
@@ -259,11 +240,6 @@ jobs:
         cd build
         make -j$(nproc)
 
-    - name: Run unit tests
-      run: |
-        cd build
-        ctest --output-on-failure --label-regex "unit|basic"
-
     - name: Run all tests
       run: |
         cd build
@@ -280,12 +256,12 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-run_tests || true
+        make coverage-super_modbus_tests || true
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-run_tests.info
+        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
         flags: clang-tests
         name: codecov-clang
         fail_ci_if_error: false
@@ -310,76 +286,27 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc mbpoll socat
-
-    - name: Configure CMake
-      run: |
-        mkdir -p build
-        cd build
-        cmake .. -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON -DPROFILING=OFF
+        sudo apt-get install -y cmake build-essential mbpoll socat python3-venv
 
     - name: Build
       run: |
-        cd build
-        make -j$(nproc)
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON
+        cmake --build build -j$(nproc)
 
-    - name: Run integration tests
-      run: |
-        cd build
-        # Run integration tests using gtest filter
-        if [ -f "./test/run_tests" ]; then
-          ./test/run_tests --gtest_filter="*Integration*" --gtest_output=xml:integration_results.xml || true
-          ./test/run_tests --gtest_filter="*MasterIntegration*" || true
-        elif [ -f "./bin/run_tests" ]; then
-          ./bin/run_tests --gtest_filter="*Integration*" --gtest_output=xml:integration_results.xml || true
-          ./bin/run_tests --gtest_filter="*MasterIntegration*" || true
-        fi
+    - name: RTU slave against mbpoll (virtual serial ports)
+      run: bash scripts/test_with_mbpoll_comprehensive.sh
 
-    - name: Run RTU E2E (mbpoll + virtual ports)
-      continue-on-error: true
-      run: |
-        cd $GITHUB_WORKSPACE
-        if [ -f scripts/test_with_mbpoll_comprehensive.sh ] && [ -f build/example_virtual_port_test -o -f build/testable_slave ]; then
-          chmod +x scripts/test_with_mbpoll_comprehensive.sh
-          ./scripts/test_with_mbpoll_comprehensive.sh || echo "RTU E2E script finished with exit code $?"
-        else
-          echo "Skipping RTU E2E: script or slave executable not found"
-        fi
+    - name: TCP slave against mbpoll
+      run: bash scripts/test_with_mbpoll_tcp.sh
 
-    - name: Run end-to-end tests (comprehensive)
+    - name: RTU master against the RTU slave (virtual serial ports)
+      run: bash scripts/test_master_comprehensive.sh
+
+    - name: Masters and slaves against pymodbus
       run: |
-        cd build
-        # Run comprehensive master tests if available
-        if [ -f "./bin/test_master_comprehensive" ]; then
-          ./bin/test_master_comprehensive || true
-        elif [ -f "./test_master_comprehensive" ]; then
-          ./test_master_comprehensive || true
-        fi
-        # Run loopback example as E2E test
-        if [ -f "./bin/example_loopback" ]; then
-          timeout 30 ./bin/example_loopback || true
-        elif [ -f "./example_loopback" ]; then
-          timeout 30 ./example_loopback || true
-        fi
-        # TCP E2E: run testable_tcp_slave and query with mbpoll
-        TCP_SLAVE="./bin/testable_tcp_slave"
-        [ -f "./testable_tcp_slave" ] && TCP_SLAVE="./testable_tcp_slave"
-        if [ -f "$TCP_SLAVE" ] && command -v mbpoll >/dev/null 2>&1; then
-          echo "Starting TCP slave on 127.0.0.1:5502..."
-          timeout 15 "$TCP_SLAVE" 127.0.0.1 5502 1 &
-          TCP_PID=$!
-          sleep 2
-          if mbpoll -m tcp -a 1 -0 -r 0 -c 5 -1 -p 5502 127.0.0.1; then
-            echo "TCP E2E (mbpoll): OK"
-          else
-            echo "TCP E2E (mbpoll): failed"
-            kill $TCP_PID 2>/dev/null || true
-            wait $TCP_PID 2>/dev/null || true
-            exit 1
-          fi
-          kill $TCP_PID 2>/dev/null || true
-          wait $TCP_PID 2>/dev/null || true
-        fi
+        python3 -m venv .venv
+        .venv/bin/pip install pymodbus==3.17.0 pyserial==3.5
+        .venv/bin/python scripts/test_interop_pymodbus.py build
 
   # Dynamic analysis with Valgrind
   dynamic-analysis:
@@ -392,37 +319,22 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc valgrind
-
-    - name: Configure CMake
-      run: |
-        mkdir -p build
-        cd build
-        cmake .. -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DPROFILING=ON
+        sudo apt-get install -y cmake build-essential valgrind
 
     - name: Build
       run: |
-        cd build
-        make -j$(nproc)
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF
+        cmake --build build -j$(nproc)
 
-    - name: Run tests with Valgrind
-      continue-on-error: true  # Valgrind can be slow, don't fail CI
+    - name: Run the test suite under Valgrind
       timeout-minutes: 30
       run: |
-        cd build
-        # Create suppressions file if it doesn't exist
-        touch ${GITHUB_WORKSPACE}/.valgrind-suppressions || true
-        # Run a subset of tests with valgrind (full suite would be too slow)
-        valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes \
-          --error-exitcode=1 \
-          --suppressions=${GITHUB_WORKSPACE}/.valgrind-suppressions \
-          ./bin/run_tests --gtest_filter="*Basic*" 2>&1 | head -500 || true
-        # Run memcheck target if available
-        make memcheck-run_tests || true
+        valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=definite,indirect \
+          ./build/test/run_tests
 
-  # Build examples to ensure they compile
-  build-examples:
-    name: Build Examples
+  # The portable core on bare-metal compilers, and the library as other projects consume it
+  portability:
+    name: Portability & Packaging
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -430,66 +342,67 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc
+        sudo apt-get install -y cmake build-essential gcc-arm-none-eabi libstdc++-arm-none-eabi-newlib gcc-avr avr-libc
 
-    - name: Configure CMake
+    - name: Compile the core for Cortex-M0 and AVR
       run: |
-        mkdir -p build
-        cd build
-        cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=ON -DBUILD_TESTS=OFF
+        FLAGS="-std=c++11 -Os -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Iinclude -c test/core/portability_check.cpp"
+        arm-none-eabi-g++ -mcpu=cortex-m0 -mthumb -ffreestanding $FLAGS -o core_arm.o
+        avr-g++ -mmcu=atmega328p $FLAGS -o core_avr.o
+        # The bare-metal example is what a firmware project starts from, so it has to build for one
+        arm-none-eabi-g++ -mcpu=cortex-m0 -mthumb -std=c++11 -Os -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+          -Iinclude -c examples/example_bare_metal.cpp -o example_arm.o
 
-    - name: Build examples
+    - name: Consume with find_package
       run: |
-        cd build
-        make -j$(nproc) example_master example_slave example_loopback testable_slave testable_tcp_slave || {
-          echo "Failed to build examples"
-          exit 1
-        }
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+        cmake --build build -j$(nproc)
+        cmake --install build --prefix "$PWD/install"
+        cmake -S test/package -B build-package -DCMAKE_PREFIX_PATH="$PWD/install"
+        cmake --build build-package
+        ./build-package/use_lib && ./build-package/use_core
 
-    - name: Verify examples exist
+    - name: Consume with add_subdirectory
       run: |
-        cd build
-        # Check both possible locations
-        if [ -f ./bin/example_master ]; then
-          echo "✓ example_master built (in bin/)"
-        elif [ -f ./example_master ]; then
-          echo "✓ example_master built (in build/)"
-        else
-          echo "✗ example_master not found"
-          exit 1
-        fi
-        if [ -f ./bin/example_slave ]; then
-          echo "✓ example_slave built (in bin/)"
-        elif [ -f ./example_slave ]; then
-          echo "✓ example_slave built (in build/)"
-        else
-          echo "✗ example_slave not found"
-          exit 1
-        fi
-        if [ -f ./bin/example_loopback ]; then
-          echo "✓ example_loopback built (in bin/)"
-        elif [ -f ./example_loopback ]; then
-          echo "✓ example_loopback built (in build/)"
-        else
-          echo "✗ example_loopback not found"
-          exit 1
-        fi
-        if [ -f ./bin/testable_slave ]; then
-          echo "✓ testable_slave built (in bin/)"
-        elif [ -f ./testable_slave ]; then
-          echo "✓ testable_slave built (in build/)"
-        else
-          echo "✗ testable_slave not found"
-          exit 1
-        fi
-        if [ -f ./bin/testable_tcp_slave ]; then
-          echo "✓ testable_tcp_slave built (in bin/)"
-        elif [ -f ./testable_tcp_slave ]; then
-          echo "✓ testable_tcp_slave built (in build/)"
-        else
-          echo "✗ testable_tcp_slave not found"
-          exit 1
-        fi
+        cmake -S test/package -B build-subdirectory -DSUPER_MODBUS_SOURCE_DIR="$PWD"
+        cmake --build build-subdirectory -j$(nproc)
+        ./build-subdirectory/use_lib && ./build-subdirectory/use_core
+
+  # Build examples to ensure they compile
+  build-examples:
+    name: Build & Run Examples
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+
+    - name: Build
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=ON -DBUILD_TESTS=OFF
+        cmake --build build -j$(nproc)
+
+    - name: Run the self-contained examples
+      run: |
+        ./build/example_core
+        ./build/example_bare_metal
+        timeout 30 ./build/example_loopback
+
+    - name: Run the master example against both TCP server examples
+      run: |
+        ./build/example_slave 15502 &
+        SLAVE_PID=$!
+        ./build/example_tcp_server 15503 &
+        SERVER_PID=$!
+        sleep 1
+        STATUS=0
+        ./build/example_master tcp 127.0.0.1 15502 || STATUS=1
+        ./build/example_master tcp 127.0.0.1 15503 || STATUS=1
+        kill $SLAVE_PID $SERVER_PID
+        exit $STATUS
 
   # Release build test
   release-build:
@@ -595,6 +508,7 @@ jobs:
     name: Warnings as Errors (${{ matrix.compiler }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         compiler: [gcc, clang]
     steps:
@@ -603,49 +517,32 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        if [ "${{ matrix.compiler }}" = "gcc" ]; then
-          sudo apt-get install -y cmake build-essential gcc-12 g++-12
-        else
-          # Install clang with libc++ (required to avoid GCC libstdc++ compatibility issues)
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential llvm clang libc++-dev libc++abi-dev
-        fi
+        sudo apt-get install -y cmake build-essential clang libc++-dev libc++abi-dev
 
     - name: Configure CMake with strict warnings
       run: |
-        mkdir -p build-warnings
-        cd build-warnings
+        # SUPER_MODBUS_WARNINGS_AS_ERRORS puts -Wall -Wextra -Wpedantic -Werror on this project's own targets,
+        # and not on third-party code such as GoogleTest, which is not ours to keep warning-free
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
-          CC=gcc-12 CXX=g++-12 cmake .. \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DBUILD_TESTS=ON \
-            -DPROFILING=OFF \
-            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror -Wno-error=deprecated-declarations -Wno-error=overflow" \
-            -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+          CC=gcc CXX=g++ cmake -S . -B build-warnings -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
         else
-          # Force libc++ for clang to avoid GCC libstdc++ compatibility issues
-          CC=clang CXX=clang++ cmake .. \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DBUILD_TESTS=ON \
-            -DPROFILING=OFF \
-            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror -stdlib=libc++" \
-            -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic -Werror" \
-            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
+          CC=clang CXX=clang++ cmake -S . -B build-warnings -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
         fi
 
     - name: Build (warnings as errors)
-      run: |
-        cd build-warnings
-        make -j$(nproc) || {
-          echo "Build failed with warnings treated as errors"
-          exit 1
-        }
+      run: cmake --build build-warnings -j$(nproc)
 
   # Build matrix - test multiple compiler versions
   build-matrix:
     name: Build Matrix (${{ matrix.compiler }}-${{ matrix.version }})
     runs-on: ubuntu-latest
+    # Compilers come from an Ubuntu release that still ships the old ones, as a container: the runner image
+    # drops them as it moves on, which is how this job broke before
+    container: ubuntu:24.04
     strategy:
       fail-fast: false
       matrix:
@@ -653,63 +550,106 @@ jobs:
           - compiler: gcc
             version: "10"
           - compiler: gcc
-            version: "11"
-          - compiler: gcc
             version: "12"
+          - compiler: gcc
+            version: "14"
           - compiler: clang
             version: "14"
           - compiler: clang
-            version: "15"
+            version: "16"
+          - compiler: clang
+            version: "18"
     steps:
     - uses: actions/checkout@v4
 
     - name: Install ${{ matrix.compiler }}-${{ matrix.version }}
+      env:
+        DEBIAN_FRONTEND: noninteractive
       run: |
-        sudo apt-get update
+        apt-get update
+        apt-get install -y cmake make git ca-certificates
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
-          sudo apt-get install -y cmake build-essential gcc-${{ matrix.version }} g++-${{ matrix.version }}
+          apt-get install -y gcc-${{ matrix.version }} g++-${{ matrix.version }}
         else
-          # Install clang with libc++ (required to avoid GCC libstdc++ compatibility issues)
-          sudo apt-get install -y cmake build-essential llvm-${{ matrix.version }} clang-${{ matrix.version }}
-          # Try version-specific libc++ first, then fall back to generic
-          sudo apt-get install -y libc++-${{ matrix.version }}-dev libc++abi-${{ matrix.version }}-dev 2>/dev/null || \
-          sudo apt-get install -y libc++-dev libc++abi-dev || {
-            echo "ERROR: libc++ is required for clang builds but not available"
-            exit 1
-          }
+          # Clang with its own standard library: old Clang cannot compile new libstdc++ headers in C++20, and
+          # libc++ also catches code that only works with libstdc++
+          apt-get install -y clang-${{ matrix.version }} libc++-${{ matrix.version }}-dev libc++abi-${{ matrix.version }}-dev
         fi
 
     - name: Configure CMake
       run: |
-        mkdir -p build
-        cd build
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
-          CC=gcc-${{ matrix.version }} CXX=g++-${{ matrix.version }} cmake .. \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DBUILD_TESTS=ON \
-            -DBUILD_EXAMPLES=ON \
-            -DPROFILING=OFF
+          CC=gcc-${{ matrix.version }} CXX=g++-${{ matrix.version }} cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
         else
-          # Force libc++ for clang to avoid GCC libstdc++ compatibility issues
-          CC=clang-${{ matrix.version }} CXX=clang++-${{ matrix.version }} cmake .. \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DBUILD_TESTS=ON \
-            -DBUILD_EXAMPLES=ON \
-            -DPROFILING=OFF \
+          CC=clang-${{ matrix.version }} CXX=clang++-${{ matrix.version }} cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON \
             -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
-            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
+            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
         fi
 
     - name: Build
-      run: |
-        cd build
-        make -j$(nproc)
+      run: cmake --build build -j$(nproc)
 
     - name: Run tests
+      run: ctest --test-dir build --output-on-failure
+
+  # Other operating systems: MSVC on Windows, Apple Clang on macOS
+  platforms:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Configure CMake
+      run: cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
+
+    - name: Build
+      run: cmake --build build --config Debug --parallel 4
+
+    - name: Run tests
+      run: ctest --test-dir build -C Debug --output-on-failure
+
+  # Random input against everything that parses bytes from the wire, with ASan and UBSan watching
+  fuzz:
+    name: Fuzzing (libFuzzer)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
       run: |
-        cd build
-        ctest --output-on-failure
+        sudo apt-get update
+        sudo apt-get install -y cmake clang libclang-rt-dev
+
+    - name: Build the fuzz targets
+      run: |
+        CC=clang CXX=clang++ cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+        cmake --build build-fuzz -j$(nproc)
+
+    - name: Fuzz each target for a minute
+      run: |
+        for target in fuzz_server fuzz_client fuzz_frames; do
+          mkdir -p "corpus/$target"
+          ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 "corpus/$target"
+        done
+
+    - name: Upload the inputs that failed
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-failures
+        path: |
+          crash-*
+          timeout-*
+          oom-*
+          leak-*
+        if-no-files-found: ignore
 
   # Installation testing - test that library can be consumed
   installation-test:
@@ -948,15 +888,6 @@ jobs:
         DURATION=$(echo "$END_TIME - $START_TIME" | bc)
         echo "| Full Test Suite | ${DURATION}s |" >> $GITHUB_STEP_SUMMARY
 
-        # Time individual test categories if possible
-        if [ -f ./bin/run_tests ]; then
-          START_TIME=$(date +%s.%N)
-          timeout 30 ./bin/run_tests --gtest_filter="*Basic*" --gtest_brief=1 2>&1 | head -20
-          END_TIME=$(date +%s.%N)
-          DURATION=$(echo "$END_TIME - $START_TIME" | bc)
-          echo "| Basic Tests | ${DURATION}s |" >> $GITHUB_STEP_SUMMARY
-        fi
-
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "Note: Add Google Benchmark for detailed performance metrics" >> $GITHUB_STEP_SUMMARY
 
@@ -1002,7 +933,8 @@ jobs:
       run: |
         if [ "${{ steps.check_doxyfile.outputs.source }}" = "template" ]; then
           # Use template if available
-          sed "s|@PROJECT_VERSION@|0.1.0|g" Doxyfile.in > Doxyfile
+          VERSION=$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          sed "s|@PROJECT_VERSION@|${VERSION}|g" Doxyfile.in > Doxyfile
           echo "Generated Doxyfile from template"
         else
           # Generate default configuration
@@ -1077,7 +1009,7 @@ jobs:
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
       integration-tests, build-examples, release-build, sanitizers,
-      codeql-analysis, warnings-as-errors, build-matrix,
+      codeql-analysis, warnings-as-errors, build-matrix, platforms, fuzz, portability,
       installation-test, markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis
     ]
@@ -1100,6 +1032,9 @@ jobs:
         echo "| CodeQL Security | ${{ needs.codeql-analysis.result }} |" >> $GITHUB_STEP_SUMMARY
         echo "| Warnings as Errors | ${{ needs.warnings-as-errors.result }} |" >> $GITHUB_STEP_SUMMARY
         echo "| Build Matrix | ${{ needs.build-matrix.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Windows & macOS | ${{ needs.platforms.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Fuzzing | ${{ needs.fuzz.result }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Portability & Packaging | ${{ needs.portability.result }} |" >> $GITHUB_STEP_SUMMARY
         echo "| Installation Test | ${{ needs.installation-test.result }} |" >> $GITHUB_STEP_SUMMARY
         echo "| Markdown Lint | ${{ needs.markdown-lint.result }} |" >> $GITHUB_STEP_SUMMARY
         echo "| Dependency Scan | ${{ needs.dependency-scan.result }} |" >> $GITHUB_STEP_SUMMARY

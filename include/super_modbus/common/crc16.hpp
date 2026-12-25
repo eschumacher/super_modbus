@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include "../core/checksum.hpp"
 
 namespace supermb {
 
@@ -15,24 +16,7 @@ namespace supermb {
  * @return 16-bit CRC value (little-endian order for Modbus)
  */
 [[nodiscard]] inline uint16_t CalculateCrc16(std::span<const uint8_t> data) {
-  constexpr uint16_t kPolynomial = 0xA001;  // Reversed polynomial
-  constexpr uint16_t kInitialValue = 0xFFFF;
-
-  uint16_t crc = kInitialValue;
-
-  for (uint8_t byte : data) {
-    crc ^= static_cast<uint16_t>(byte);
-
-    for (int i = 0; i < 8; ++i) {
-      if (crc & 0x0001) {
-        crc = (crc >> 1) ^ kPolynomial;
-      } else {
-        crc >>= 1;
-      }
-    }
-  }
-
-  return crc;
+  return core::Crc16(data);
 }
 
 /**

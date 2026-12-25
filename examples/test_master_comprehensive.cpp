@@ -57,7 +57,7 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   slave.AddDiscreteInputs({0, 50});
 
   // Set up FIFO queue
-  std::vector<int16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
+  std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
 
   // Set up file records by writing them first (they'll be stored when master
@@ -213,7 +213,7 @@ int main(int argc, const char *argv[]) {
 
   // FC 16: Write Multiple Registers
   run_test("FC 16: Write Multiple Registers (addresses 2-4 = 100, 200, 300)", [&]() {
-    std::vector<int16_t> values{100, 200, 300};
+    std::vector<uint16_t> values{100, 200, 300};
     return master.WriteMultipleRegisters(slave_id, 2, values);
   });
 
@@ -305,7 +305,7 @@ int main(int argc, const char *argv[]) {
     if (!master.WriteSingleRegister(slave_id, 10, 100)) return false;
     if (!master.WriteSingleRegister(slave_id, 11, 200)) return false;
     // Read/Write
-    std::vector<int16_t> write_values{300, 400};
+    std::vector<uint16_t> write_values{300, 400};
     auto read_values = master.ReadWriteMultipleRegisters(slave_id, 10, 2, 20, write_values);
     if (!read_values.has_value() || read_values->size() != 2) return false;
     // Verify reads
@@ -327,9 +327,9 @@ int main(int argc, const char *argv[]) {
 
   // FC 21: Write File Record
   run_test("FC 21: Write File Record (file 1, record 0)", [&]() {
-    std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records;
-    std::vector<int16_t> record_data{static_cast<int16_t>(0xABCD), static_cast<int16_t>(0x1234),
-                                     static_cast<int16_t>(0x5678)};
+    std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records;
+    std::vector<uint16_t> record_data{static_cast<uint16_t>(0xABCD), static_cast<uint16_t>(0x1234),
+                                      static_cast<uint16_t>(0x5678)};
     file_records.push_back({1, 0, record_data});
     return master.WriteFileRecord(slave_id, file_records);
   });
@@ -343,8 +343,8 @@ int main(int argc, const char *argv[]) {
     auto it = result->find({1, 0});
     if (it == result->end() || it->second.size() != 3) return false;
     // Verify data
-    return it->second[0] == static_cast<int16_t>(0xABCD) && it->second[1] == static_cast<int16_t>(0x1234) &&
-           it->second[2] == static_cast<int16_t>(0x5678);
+    return it->second[0] == static_cast<uint16_t>(0xABCD) && it->second[1] == static_cast<uint16_t>(0x1234) &&
+           it->second[2] == static_cast<uint16_t>(0x5678);
   });
 
   std::cout << "\n=== Edge Cases and Error Handling ===\n\n";
@@ -371,9 +371,9 @@ int main(int argc, const char *argv[]) {
 
   // Test writing multiple registers (larger set)
   run_test("FC 16: Write Multiple Registers (10 registers)", [&]() {
-    std::vector<int16_t> values;
+    std::vector<uint16_t> values;
     for (int i = 0; i < 10; ++i) {
-      values.push_back(static_cast<int16_t>(i * 100));
+      values.push_back(static_cast<uint16_t>(i * 100));
     }
     return master.WriteMultipleRegisters(slave_id, 30, values);
   });

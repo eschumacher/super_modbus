@@ -15,8 +15,8 @@ jobs:
 
     - name: Install clang-format
       run: |
-        sudo apt-get update
-        sudo apt-get install -y clang-format
+        # Pinned, because clang-format versions format the same code differently (same version as ci.yml)
+        pipx install clang-format==21.1.8
         clang-format --version
 
     - name: Check code formatting

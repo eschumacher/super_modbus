@@ -30,7 +30,7 @@ TEST(AsciiFrame, EncodeDecodeRequest) {
 
 TEST(AsciiFrame, EncodeDecodeResponse) {
   RtuResponse response(1, FunctionCode::kReadHR);
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(20);  // byte count
   response.EmplaceBack(0);
   response.EmplaceBack(1);

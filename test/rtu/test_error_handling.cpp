@@ -158,10 +158,8 @@ TEST(ErrorHandling, ZeroCount) {
   request.SetAddressSpan({0, 0});
   RtuResponse response = slave.Process(request);
 
-  // Should still work but return only byte_count (which will be 0)
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
-  // Zero count means byte_count = 0, so data size is 1 (just the byte_count byte)
-  EXPECT_EQ(response.GetData().size(), 1);
+  // The specification requires a quantity of 1 to 125
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 TEST(ErrorHandling, MaximumCount) {
@@ -176,7 +174,7 @@ TEST(ErrorHandling, MaximumCount) {
   request.SetAddressSpan({0, kMaxRegisters});
   RtuResponse response = slave.Process(request);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   // Read register responses include byte_count (1 byte) + register data (kMaxRegisters * 2 bytes)
   EXPECT_EQ(response.GetData().size(), 1 + kMaxRegisters * 2);
 }
@@ -217,7 +215,7 @@ TEST(ErrorHandling, FrameWithInvalidSlaveIDInResponse) {
 
   // Create response with wrong slave ID
   RtuResponse response{kWrongSlaveId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   auto frame = RtuFrame::EncodeResponse(response);
 
   // Try to decode and verify slave ID mismatch

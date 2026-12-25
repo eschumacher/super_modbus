@@ -1,127 +1,155 @@
 /**
  * @file example_master.cpp
- * @brief Example Modbus RTU Master/Client implementation
+ * @brief A Modbus master (client) that talks to a real device, over TCP or a serial line
  *
- * This example demonstrates how to use the Super Modbus library as a Modbus RTU Master.
- * The master can read and write to Modbus slave devices.
+ *   ./example_master tcp <address> <port> [unit_id]         e.g. tcp 127.0.0.1 5502 1
+ *   ./example_master rtu <device> <baud_rate> [unit_id]     e.g. rtu /dev/ttyUSB0 19200 1
  *
- * To use this with real hardware, implement a ByteTransport for your serial port.
+ * It writes holding registers 0 and 10-13 and coils 0-4, so point it at a device where that is harmless:
+ * ./example_slave is one, and so is any Modbus simulator. It exits with 0 if every step did what it should.
+ *
+ * The typed operations are the same for every protocol (they live in supermb::MasterBase), so everything after the
+ * choice of transport is written once.
  */
 
+#include <array>
+#include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <string>
 #include <vector>
+#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
+#include "super_modbus/tcp/tcp_master.hpp"
+#include "tcp_transport.hpp"
 
-// For real hardware, use a ByteTransport (e.g. SerialTransport from examples).
+namespace {
 
-int main() {
-  using supermb::MemoryTransport;
-  using supermb::RtuMaster;
+int g_failures = 0;
 
-  // Create transport (in production, use your serial port transport)
-  MemoryTransport transport;
-  RtuMaster master(transport);
+/** @brief Say why the last call on `master` failed. */
+std::string Explain(const supermb::MasterBase &master) {
+  using supermb::core::Status;
+  switch (master.GetLastStatus()) {
+    case Status::kTimeout:
+      return "no response (timeout)";
+    case Status::kException:
+      return "the device answered with exception " + std::to_string(static_cast<int>(master.GetLastException()));
+    case Status::kInvalidArgument:
+      return "the request cannot be expressed in Modbus";
+    case Status::kMalformedResponse:
+      return "the response does not match the request";
+    case Status::kFramingError:
+      return "what arrived is not Modbus";
+    case Status::kTransportError:
+      return "the transport failed";
+    default:
+      return "ok";
+  }
+}
 
-  // Example 1: Read holding registers from slave ID 1
-  std::cout << "Example 1: Reading holding registers from slave 1...\n";
-  auto registers = master.ReadHoldingRegisters(1, 0, 10);
-  if (registers.has_value()) {
-    std::cout << "  Read " << registers->size() << " registers:\n";
-    for (size_t i = 0; i < registers->size(); ++i) {
-      std::cout << "    Register[" << i << "] = " << (*registers)[i] << "\n";
+void Report(const std::string &step, bool ok, const supermb::MasterBase &master) {
+  std::cout << (ok ? "  ok    " : "  FAIL  ") << step;
+  if (!ok) {
+    std::cout << ": " << Explain(master);
+    ++g_failures;
+  }
+  std::cout << "\n";
+}
+
+int Run(supermb::MasterBase &master, uint8_t unit) {
+  master.SetTimeout(1000);  // milliseconds to wait for each response
+  master.SetRetries(1);     // ask once more if a response is lost or garbled
+
+  // Read-only data
+  const auto inputs = master.ReadInputRegisters(unit, 0, 2);
+  Report("read input registers 0-1", inputs.has_value(), master);
+  if (inputs) {
+    std::cout << "        " << (*inputs)[0] << ", " << (*inputs)[1] << "\n";
+  }
+  const auto discrete = master.ReadDiscreteInputs(unit, 0, 8);
+  Report("read discrete inputs 0-7", discrete.has_value(), master);
+
+  // One register
+  Report("write holding register 0 = 215", master.WriteSingleRegister(unit, 0, 215), master);
+  const auto setpoint = master.ReadHoldingRegisters(unit, 0, 1);
+  Report("read it back", setpoint.has_value() && (*setpoint)[0] == 215, master);
+
+  // Several registers in one request
+  const std::array<uint16_t, 4> values{0x1234, 0x5678, 0x9ABC, 0xDEF0};
+  Report("write holding registers 10-13", master.WriteMultipleRegisters(unit, 10, values), master);
+  const auto read_back = master.ReadHoldingRegisters(unit, 10, 4);
+  Report("read them back", read_back == std::vector<uint16_t>(values.begin(), values.end()), master);
+
+  // Change some bits of a register without a read-modify-write on this side: keep the low byte, set the high to 0xAB
+  Report("mask write register 10", master.MaskWriteRegister(unit, 10, 0x00FF, 0xAB00), master);
+  const auto masked = master.ReadHoldingRegisters(unit, 10, 1);
+  Report("read it back", masked.has_value() && (*masked)[0] == 0xAB34, master);
+
+  // Write and read in one round trip; the device writes first
+  const std::array<uint16_t, 2> pair{1, 2};
+  const auto combined = master.ReadWriteMultipleRegisters(unit, 10, 4, 12, pair);
+  Report("write registers 12-13 and read 10-13 in one request", combined == std::vector<uint16_t>{0xAB34, 0x5678, 1, 2},
+         master);
+
+  // Coils
+  Report("write coil 0 on", master.WriteSingleCoil(unit, 0, true), master);
+  const std::array<bool, 4> pattern{true, false, true, true};
+  Report("write coils 1-4", master.WriteMultipleCoils(unit, 1, pattern), master);
+  const auto coils = master.ReadCoils(unit, 0, 5);
+  Report("read coils 0-4", coils == std::vector<bool>{true, true, false, true, true}, master);
+
+  // A device says no with an exception, which is not the same as not answering
+  const auto missing = master.ReadHoldingRegisters(unit, 60000, 1);
+  const bool refused = !missing.has_value() && master.GetLastStatus() == supermb::core::Status::kException;
+  std::cout << (refused ? "  ok    " : "  FAIL  ")
+            << "read holding register 60000, which should not exist: " << Explain(master) << "\n";
+  g_failures += refused ? 0 : 1;
+
+  // And some requests never leave: Modbus cannot carry more than 125 registers in one response
+  const bool sent = master.ReadHoldingRegisters(unit, 0, 126).has_value();
+  Report("refuse to ask for 126 registers at once",
+         !sent && master.GetLastStatus() == supermb::core::Status::kInvalidArgument, master);
+
+  std::cout << (g_failures == 0 ? "\nAll steps passed.\n" : "\nSome steps failed.\n");
+  return g_failures == 0 ? 0 : 1;
+}
+
+int Usage(const char *program) {
+  std::cerr << "Usage: " << program << " tcp <address> <port> [unit_id]\n"
+            << "       " << program << " rtu <device> <baud_rate> [unit_id]\n";
+  return 2;
+}
+
+}  // namespace
+
+int main(int argc, const char *argv[]) {
+  if (argc < 4) {
+    return Usage(argv[0]);
+  }
+  const std::string mode = argv[1];
+  const auto unit = static_cast<uint8_t>(argc > 4 ? std::atoi(argv[4]) : 1);
+
+  if (mode == "tcp") {
+    supermb::TcpConnectionTransport transport(supermb::TcpConnect(argv[2], static_cast<uint16_t>(std::atoi(argv[3]))));
+    if (!transport.IsOpen()) {
+      std::cerr << "Cannot connect to " << argv[2] << ":" << argv[3] << "\n";
+      return 2;
     }
-  } else {
-    std::cout << "  Failed to read registers (no slave connected in this example)\n";
+    supermb::TcpMaster master(transport);
+    std::cout << "Modbus TCP, " << argv[2] << ":" << argv[3] << ", unit " << static_cast<int>(unit) << "\n";
+    return Run(master, unit);
   }
-
-  // Example 2: Read input registers
-  std::cout << "\nExample 2: Reading input registers from slave 1...\n";
-  auto input_regs = master.ReadInputRegisters(1, 0, 5);
-  if (input_regs.has_value()) {
-    std::cout << "  Read " << input_regs->size() << " input registers\n";
-  }
-
-  // Example 3: Write a single register
-  std::cout << "\nExample 3: Writing single register to slave 1...\n";
-  bool success = master.WriteSingleRegister(1, 0, 0x1234);
-  if (success) {
-    std::cout << "  Successfully wrote register 0 = 0x1234\n";
-  } else {
-    std::cout << "  Failed to write register\n";
-  }
-
-  // Example 4: Write multiple registers
-  std::cout << "\nExample 4: Writing multiple registers to slave 1...\n";
-  std::vector<int16_t> values{100, 200, 300, 400};
-  success = master.WriteMultipleRegisters(1, 0, values);
-  if (success) {
-    std::cout << "  Successfully wrote " << values.size() << " registers\n";
-  }
-
-  // Example 5: Read coils
-  std::cout << "\nExample 5: Reading coils from slave 1...\n";
-  auto coils = master.ReadCoils(1, 0, 8);
-  if (coils.has_value()) {
-    std::cout << "  Read " << coils->size() << " coils:\n";
-    for (size_t i = 0; i < coils->size(); ++i) {
-      std::cout << "    Coil[" << i << "] = " << ((*coils)[i] ? "ON" : "OFF") << "\n";
+  if (mode == "rtu") {
+    supermb::SerialTransport transport(argv[2], std::atoi(argv[3]));
+    if (!transport.IsOpen()) {
+      std::cerr << "Cannot open " << argv[2] << "\n";
+      return 2;
     }
+    supermb::RtuMaster master(transport);
+    std::cout << "Modbus RTU, " << argv[2] << " at " << argv[3] << " baud, unit " << static_cast<int>(unit) << "\n";
+    return Run(master, unit);
   }
-
-  // Example 6: Write single coil
-  std::cout << "\nExample 6: Writing single coil to slave 1...\n";
-  success = master.WriteSingleCoil(1, 0, true);
-  if (success) {
-    std::cout << "  Successfully wrote coil 0 = ON\n";
-  }
-
-  // Example 7: Write multiple coils
-  std::cout << "\nExample 7: Writing multiple coils to slave 1...\n";
-  std::vector<bool> coil_values{true, false, true, false, true};
-  // Convert vector<bool> to regular bool array for span
-  bool bool_array[5] = {coil_values[0], coil_values[1], coil_values[2], coil_values[3], coil_values[4]};
-  success = master.WriteMultipleCoils(1, 0, std::span<const bool>(bool_array));
-  if (success) {
-    std::cout << "  Successfully wrote " << coil_values.size() << " coils\n";
-  }
-
-  // Example 8: Broadcast write (slave ID 0)
-  std::cout << "\nExample 8: Broadcast write to all slaves (slave ID 0)...\n";
-  success = master.WriteSingleRegister(0, 0, static_cast<int16_t>(0xABCD));  // Broadcast
-  if (success) {
-    std::cout << "  Broadcast write successful (no response expected)\n";
-  }
-
-  // Example 9: Read exception status
-  std::cout << "\nExample 9: Reading exception status from slave 1...\n";
-  auto exception_status = master.ReadExceptionStatus(1);
-  if (exception_status.has_value()) {
-    std::cout << "  Exception status: 0x" << std::hex << static_cast<int>(*exception_status) << std::dec << "\n";
-  }
-
-  // Example 10: Read FIFO queue
-  std::cout << "\nExample 10: Reading FIFO queue from slave 1...\n";
-  auto fifo_data = master.ReadFIFOQueue(1, 0);
-  if (fifo_data.has_value()) {
-    std::cout << "  Read " << fifo_data->size() << " values from FIFO queue\n";
-  }
-
-  // Example 11: Mask write register
-  std::cout << "\nExample 11: Mask write register on slave 1...\n";
-  success = master.MaskWriteRegister(1, 0, 0xFF00, 0x0056);
-  if (success) {
-    std::cout << "  Mask write successful\n";
-  }
-
-  // Example 12: Read/Write multiple registers
-  std::cout << "\nExample 12: Read/Write multiple registers on slave 1...\n";
-  std::vector<int16_t> write_vals{500, 600};
-  auto read_vals = master.ReadWriteMultipleRegisters(1, 10, 2, 0, write_vals);
-  if (read_vals.has_value()) {
-    std::cout << "  Read " << read_vals->size() << " registers while writing\n";
-  }
-
-  std::cout << "\nMaster examples completed!\n";
-  return 0;
+  return Usage(argv[0]);
 }

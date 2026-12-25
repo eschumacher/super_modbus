@@ -38,7 +38,7 @@ TEST(NewFunctionCodes, ReadCoils) {
   read_req.SetAddressSpan({0, 3});
   RtuResponse response = slave.Process(read_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_GE(data.size(), 2);  // byte_count + at least 1 byte of data
   EXPECT_EQ(data[0], 1);      // byte_count for 3 coils = 1 byte
@@ -65,13 +65,13 @@ TEST(NewFunctionCodes, WriteSingleCoil) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteSingleCoil}};
   write_req.SetWriteSingleCoilData(0, true);
   RtuResponse write_response = slave.Process(write_req);
-  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading it back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
   read_req.SetAddressSpan({0, 1});
   RtuResponse read_response = slave.Process(read_req);
-  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_response.GetData();
   ASSERT_GE(data.size(), 2);
@@ -91,17 +91,17 @@ TEST(NewFunctionCodes, WriteMultipleRegisters) {
   slave.AddHoldingRegisters({0, 10});
 
   // Write multiple registers
-  std::array<int16_t, 4> values{100, 200, 300, 400};
+  std::array<uint16_t, 4> values{100, 200, 300, 400};
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteMultRegs}};
   write_req.SetWriteMultipleRegistersData(0, 4, values);
   RtuResponse write_response = slave.Process(write_req);
-  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading them back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadHR}};
   read_req.SetAddressSpan({0, 4});
   RtuResponse read_response = slave.Process(read_req);
-  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_response.GetData();
   // Read register responses include byte_count (1 byte) + register data (4 registers * 2 bytes = 8 bytes)
@@ -131,13 +131,13 @@ TEST(NewFunctionCodes, WriteMultipleCoils) {
   RtuRequest write_req{{kSlaveId, FunctionCode::kWriteMultCoils}};
   write_req.SetWriteMultipleCoilsData(0, 5, values_array);
   RtuResponse write_response = slave.Process(write_req);
-  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_response.GetExceptionCode(), ExceptionCode::kNone);
 
   // Verify by reading them back
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadCoils}};
   read_req.SetAddressSpan({0, 5});
   RtuResponse read_response = slave.Process(read_req);
-  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_response.GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = read_response.GetData();
   ASSERT_GE(data.size(), 2);
@@ -165,7 +165,7 @@ TEST(NewFunctionCodes, ReadDiscreteInputs) {
   read_req.SetAddressSpan({0, 5});
   RtuResponse response = slave.Process(read_req);
 
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kNone);
   auto data = response.GetData();
   ASSERT_GE(data.size(), 2);  // byte_count + at least 1 byte of data
   EXPECT_EQ(data[0], 1);      // byte_count for 5 discrete inputs = 1 byte

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <numeric>
 #include <span>
+#include "../core/checksum.hpp"
 
 namespace supermb {
 
@@ -16,8 +16,7 @@ namespace supermb {
  * @return 8-bit LRC value
  */
 [[nodiscard]] inline uint8_t CalculateLrc8(std::span<const uint8_t> data) {
-  uint16_t sum = std::accumulate(data.begin(), data.end(), uint16_t{0});
-  return static_cast<uint8_t>((256 - (sum & 0xFF)) & 0xFF);
+  return core::Lrc8(data);
 }
 
 /**
@@ -32,8 +31,7 @@ namespace supermb {
   if (pdu.empty()) {
     return false;
   }
-  uint16_t sum = std::accumulate(pdu.begin(), pdu.end(), uint16_t{0});
-  return (sum & 0xFF) == 0;
+  return core::Lrc8(pdu) == 0;
 }
 
 }  // namespace supermb

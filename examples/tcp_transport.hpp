@@ -2,13 +2,16 @@
  * @file tcp_transport.hpp
  * @brief POSIX TCP socket transport implementation for Modbus TCP
  *
- * Provides ByteTransport over a connected TCP socket. Used by the testable
- * TCP slave example. Works on Linux, WSL, and other POSIX-like systems.
+ * Provides ByteTransport over a connected TCP socket. Works on Linux and WSL.
  *
  * Usage (server): accept(2) a client, then wrap the client fd:
- *   int client_fd = accept(listen_fd, ...);
+ *   int client_fd = accept(TcpListen("0.0.0.0", 502), nullptr, nullptr);
  *   TcpConnectionTransport transport(client_fd);
  *   tcp_slave.Poll(transport);
+ *
+ * Usage (client):
+ *   TcpConnectionTransport transport(TcpConnect("192.168.1.20", 502));
+ *   TcpMaster master(transport);
  */
 
 #pragma once
@@ -182,7 +185,7 @@ inline int TcpListen(const std::string &bind_address, uint16_t port) {
     return -1;
   }
 
-  struct sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   if (bind_address.empty() || bind_address == "0.0.0.0") {
@@ -205,6 +208,39 @@ inline int TcpListen(const std::string &bind_address, uint16_t port) {
   return fd;
 #else
   (void)bind_address;
+  (void)port;
+  return -1;
+#endif
+}
+
+/**
+ * @brief Connect to a Modbus TCP server
+ * @param address IPv4 address of the server (e.g. "192.168.1.20"; no host names)
+ * @param port Port number (e.g. 502)
+ * @return Connected socket fd for TcpConnectionTransport, or -1 on error
+ */
+inline int TcpConnect(const std::string &address, uint16_t port) {
+#ifdef __linux__
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return -1;
+  }
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  if (::inet_pton(AF_INET, address.c_str(), &addr.sin_addr) <= 0 ||
+      ::connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+    ::close(fd);
+    return -1;
+  }
+
+  // Requests are small and each waits for its response: do not let the kernel hold them back to batch them
+  int enable = 1;
+  (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
+  return fd;
+#else
+  (void)address;
   (void)port;
   return -1;
 #endif

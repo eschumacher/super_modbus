@@ -1,6 +1,7 @@
 #include "super_modbus/ascii/ascii_frame.hpp"
 #include "super_modbus/ascii/ascii_master.hpp"
 #include "super_modbus/ascii/ascii_slave.hpp"
+#include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/common/address_span.hpp"
 #include "super_modbus/common/exception_code.hpp"
 #include "super_modbus/common/function_code.hpp"
@@ -40,7 +41,7 @@ TEST(AsciiIntegration, MasterSlaveReadHoldingRegisters) {
   std::string response_str(written.begin(), written.end());
   auto decoded = AsciiFrame::DecodeResponse(response_str);
   ASSERT_TRUE(decoded.has_value());
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
 }
 
 TEST(AsciiIntegration, MasterReadHoldingRegistersViaLoopback) {
@@ -52,13 +53,13 @@ TEST(AsciiIntegration, MasterReadHoldingRegistersViaLoopback) {
   RtuRequest write_req({kSlaveId, FunctionCode::kWriteSingleReg});
   write_req.SetWriteSingleRegisterData(0, 0x1234);
   RtuResponse write_resp = slave.Process(write_req);
-  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(write_resp.GetExceptionCode(), ExceptionCode::kNone);
 
   RtuRequest read_req({kSlaveId, FunctionCode::kReadHR});
   read_req.SetAddressSpan({0, 1});
   std::string read_frame = AsciiFrame::EncodeRequest(read_req);
   RtuResponse read_resp = slave.Process(read_req);
-  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kNone);
   std::string resp_frame = AsciiFrame::EncodeResponse(read_resp);
 
   MemoryTransport transport;

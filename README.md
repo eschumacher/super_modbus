@@ -7,6 +7,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 
 ## Features
 
+- **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
@@ -15,33 +16,70 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with a TCP `ByteTransport` (e.g. `TcpConnectionTransport`)
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
-- **Modern C++20**: Uses modern C++ features for type safety and performance
-- **Header-Only Components**: Many utilities are header-only for easy integration
+- **Modern C++20**: The blocking classes use modern C++ features for type safety and performance
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Comprehensive Test Suite**: 718+ tests covering all function codes and edge cases for RTU, TCP, and ASCII
+- **Tested from several sides**: 530+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
-The library is designed with a clear separation of concerns:
+Everything that is Modbus lives in one portable core that performs no I/O. The blocking classes are a thin layer on top.
 
 ```
-┌─────────────────────────────────────┐
-│   Application Layer                  │
-│   (RtuMaster, RtuSlave, AsciiMaster,│
-│    AsciiSlave, TcpMaster, TcpSlave) │
-└──────────────┬──────────────────────┘
-               │
-┌──────────────▼──────────────────────┐
-│   Protocol Layer                    │
-│   (RtuFrame, AsciiFrame, TcpFrame)  │
-└──────────────┬──────────────────────┘
-               │
-┌──────────────▼──────────────────────┐
-│   Transport Layer (Abstract)        │
-│   (ByteReader, ByteWriter)          │
-└─────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────┐
+│ Blocking classes (C++20)                                  │
+│ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
+│ over your ByteTransport                                   │
+├───────────────────────────────────────────────────────────┤
+│ Portable core (C++11, header-only, supermb::core)         │
+│   ClientSession<Framing>   ServerSession<Framing>         │
+│   RtuFraming, AsciiFraming, MbapFraming (TCP, UDP)        │
+│   Requests, responses, and Server + your DataModel        │
+└───────────────────────────────────────────────────────────┘
 ```
+
+| Use | When |
+|---|---|
+| Blocking classes | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Core | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, or your own data storage |
+
+### Portable core
+
+`#include "super_modbus/core/core.hpp"`. It needs a C++11 compiler and `<stdint.h>`, `<stddef.h>` and `<string.h>`: no heap, exceptions, RTTI, threads or clock. You pass in the bytes you received, however they were split, and the current time; it tells you what to send.
+
+A server, with your application's data behind it:
+
+```cpp
+#include "super_modbus/core/core.hpp"
+using namespace supermb;
+using namespace supermb::core;
+
+class MyData final : public DataModel {
+ public:
+  ExceptionCode ReadHoldingRegisters(uint16_t address, MutableRegisterView out) override {
+    for (uint16_t i = 0; i < out.size(); ++i) {
+      out.Set(i, read_sensor(address + i));
+    }
+    return ExceptionCode::kNone;
+  }
+  // Handlers you do not override answer "illegal function"
+};
+
+MyData data;
+ServerSession<RtuFraming> server(data, 1);  // or AsciiFraming, MbapFraming
+
+void on_receive(const uint8_t *bytes, size_t size) {
+  uint8_t reply[RtuFraming::kMaxAduSize];
+  ByteView in(bytes, size);
+  while (size_t n = server.Process(in, reply)) {
+    uart_send(reply, n);
+  }
+}
+```
+
+On serial lines, also call `server.NotifyIdle(reply)` when nothing has arrived for a few milliseconds, so that a corrupted request cannot hold back the next one.
+
+A client is symmetric: build a request with `BuildReadRequest()` and friends, start it with `ClientSession::Begin()`, then call `Poll(received, now_ms)` until it stops returning `Status::kPending`. See `examples/example_core.cpp` for a complete program.
 
 ## Quick Start
 
@@ -55,16 +93,25 @@ The library is designed with a clear separation of concerns:
 supermb::MemoryTransport transport;  // For testing; use your own transport in production
 supermb::RtuMaster master(transport);
 
+// How long to wait for an answer, and how often to ask again when none (or a damaged one) arrives
+master.SetTimeout(500);  // ms; the default is 1000
+master.SetRetries(2);    // the default is 0. Device exceptions are answers and are never retried.
+
 // Read holding registers from slave ID 1
 auto registers = master.ReadHoldingRegisters(1, 0, 10);
 if (registers.has_value()) {
-    for (int16_t value : *registers) {
-        // Process register value
+    for (uint16_t value : *registers) {
+        // Registers are uint16_t, as on the wire. Cast to int16_t where the device defines one as signed.
     }
 }
 
 // Write a single register
 bool success = master.WriteSingleRegister(1, 0, 42);
+
+// Find out why something failed: timeout, device exception, malformed response, ...
+if (!success && master.GetLastStatus() == supermb::core::Status::kException) {
+    supermb::ExceptionCode code = master.GetLastException();
+}
 
 // Read coils
 auto coils = master.ReadCoils(1, 0, 8);
@@ -73,7 +120,7 @@ if (coils.has_value()) {
 }
 
 // Write multiple registers
-std::vector<int16_t> values = {100, 200, 300};
+std::vector<uint16_t> values = {100, 200, 300};
 bool success = master.WriteMultipleRegisters(1, 0, values);
 ```
 
@@ -90,7 +137,7 @@ supermb::TcpMaster master(transport);
 // Read holding registers from unit ID 1
 auto registers = master.ReadHoldingRegisters(1, 0, 10);
 if (registers.has_value()) {
-    for (int16_t value : *registers) {
+    for (uint16_t value : *registers) {
         // Process register value
     }
 }
@@ -98,6 +145,8 @@ if (registers.has_value()) {
 // Write a single register
 bool success = master.WriteSingleRegister(1, 0, 42);
 ```
+
+`examples/tcp_transport.hpp` has a socket transport for Linux, and `examples/example_master.cpp` is a complete program.
 
 ### Using as a Slave/Server (RTU)
 
@@ -146,6 +195,12 @@ if (request.has_value()) {
 slave.Poll(transport);  // Checks for incoming frames and processes them
 ```
 
+Unit ids over TCP: a TCP slave answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". Call `slave.SetAcceptAnyUnitId(true)` to answer every unit id. (On a serial line, unit 0 is a broadcast: the request is executed and never answered.)
+
+Raw requests and responses: `master.SendRequest()` returns a response whose `IsException()` says whether the device refused, with the reason in `GetExceptionCode()` (`ExceptionCode::kNone` on success).
+
+To include everything at once: `#include "super_modbus/super_modbus.hpp"`.
+
 ### Implementing Custom Transport
 
 The library intentionally does not include platform-specific transport implementations (serial ports, TCP sockets, etc.). Instead, you implement the `ByteTransport` interface for your specific communication mechanism. This keeps the library portable and allows you to use any I/O mechanism you prefer.
@@ -183,6 +238,8 @@ public:
     }
 };
 ```
+
+The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `examples/udp_transport.hpp`.
 
 The `MemoryTransport` class is provided for testing purposes only.
 
@@ -230,7 +287,7 @@ All function codes are fully tested with comprehensive test coverage for RTU, TC
 ### Prerequisites
 
 - CMake 3.15 or higher
-- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+)
+- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+); C++11 is enough for the portable core
 - Make or Ninja
 
 ### Quick Build
@@ -248,7 +305,7 @@ make -j$(nproc)
 ### Build Options
 
 ```bash
-# Debug build with tests
+# Debug build with tests (tests build in every build type)
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
 
 # Release build without examples
@@ -260,7 +317,7 @@ make super-modbus-lib          # Just the library
 make example_master            # Master example
 make example_slave             # Slave example
 make example_loopback         # Loopback example
-make run_tests                # Test suite
+make super_modbus_tests      # Test suite (the program is test/run_tests)
 ```
 
 ### Installation
@@ -272,7 +329,19 @@ make
 sudo make install
 ```
 
-Headers are installed to `include/super_modbus/`, the library to `lib/`. Use `find_package` or link against `super-modbus::super-modbus-lib` when using the installed package.
+Headers are installed to `include/super_modbus/`, the library to `lib/`.
+
+### Using it from your CMake project
+
+```cmake
+find_package(super-modbus REQUIRED)        # installed, or:
+add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
+
+target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++20
+target_link_libraries(app PRIVATE super-modbus::super-modbus-core)  # portable core only, C++11
+```
+
+Without CMake, the core needs nothing but `include/` on the include path.
 
 ### Running Tests
 
@@ -289,40 +358,54 @@ cmake .. -DBUILD_EXAMPLES=ON
 make
 
 # Run examples
-./example_master
-./example_slave
-./example_loopback
-./testable_slave /dev/ttyUSB0 9600 1
-./testable_tcp_slave 127.0.0.1 5502 1   # TCP slave (test with mbpoll -m tcp ...)
+./example_core                            # portable core: client and server through two buffers
+./example_bare_metal                      # portable core: RTU server as firmware would write it (simulated on a PC)
+./example_loopback                        # blocking master and slave in one process
+./example_slave 5502                      # TCP slave ("thermostat")
+./example_tcp_server 5502                 # TCP server for many clients on the core alone
+./example_master tcp 127.0.0.1 5502       # master over TCP ...
+./example_master rtu /dev/ttyUSB0 9600 1  # ... or over a serial port
+./testable_slave /dev/ttyUSB0 9600 1      # RTU slave for Modbus Poll, mbpoll, ...
+./testable_tcp_slave 127.0.0.1 5502 1     # TCP slave (test with mbpoll -m tcp ...)
 ```
 
-See the `examples/` directory for complete example code demonstrating:
-- Master/client usage (RTU)
-- Slave/server usage (RTU)
-- Serial port transport (serial_transport.hpp, POSIX)
-- Complete master-slave loopback demonstration
-- Testable slave for use with Modbus Poll (RTU)
-- **Testable TCP slave** (`testable_tcp_slave`) for use with mbpoll or other Modbus TCP masters
-
-Note: TCP follows the same patterns as RTU; use `TcpMaster`/`TcpSlave` with a socket transport (see `examples/tcp_transport.hpp`).
+[`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and describes the serial, TCP and UDP transports in `examples/` that you can copy. The programs that open sockets or serial ports are built on Linux only.
 
 ## Testing
 
 ### Unit Tests
 
-The library includes a comprehensive test suite with 718+ tests covering:
-- All function codes (FC 1-24) for RTU, TCP, and ASCII
-- Error handling and exception responses
-- Edge cases and boundary conditions
-- Integration tests for master-slave communication
-- Broadcast support (RTU)
-- File records, FIFO queues, and event logs
-- Frame encoding/decoding for both RTU and TCP
+The test suite has 530+ tests and runs in a few seconds:
+- `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
+- `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
+- `test/transport/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
+- `test/rtu/`, `test/ascii/`, `test/tcp/`: frames, edge cases, broadcast, file records, FIFO queues, event logs
 
 Run tests with:
 ```bash
 cd build
 ctest --output-on-failure
+```
+
+### Fuzzing
+
+`fuzz/` has libFuzzer targets for everything that parses bytes from the wire: the server side of the core (`fuzz_server`), the client side (`fuzz_client`), and the frame and request classes (`fuzz_frames`). They run with AddressSanitizer and UndefinedBehaviorSanitizer and need Clang:
+
+```bash
+CC=clang CXX=clang++ cmake -S . -B build-fuzz -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+cmake --build build-fuzz -j
+mkdir -p corpus && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 corpus
+```
+
+CI runs each target for a minute on every push.
+
+### Interoperability
+
+`scripts/test_interop_pymodbus.py` runs this library against [pymodbus](https://github.com/pymodbus-dev/pymodbus), an independent implementation, in both directions over TCP and over RTU on virtual serial ports. It also sends the TCP server split, pipelined and simultaneous requests through plain sockets.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install pymodbus==3.17.0 pyserial==3.5
+.venv/bin/python scripts/test_interop_pymodbus.py build   # needs socat for the serial part
 ```
 
 ### Testing with Virtual Serial Ports
@@ -462,16 +545,17 @@ The repository includes automated **RTU** test scripts (virtual serial ports via
 
 ```bash
 # Test RTU slave with mbpoll
-./scripts/test_with_mbpoll_comprehensive.sh
+bash scripts/test_with_mbpoll_comprehensive.sh
 
 # Test RTU master against library's slave
-./scripts/test_master_comprehensive.sh
+bash scripts/test_master_comprehensive.sh
 ```
 
-**Automated scripts:**
-- RTU E2E: `./scripts/test_with_mbpoll_comprehensive.sh`
-- TCP E2E: `./scripts/test_with_mbpoll_tcp.sh` (uses testable_tcp_slave)
-- Master tests: `./scripts/test_master_comprehensive.sh`
+**Automated scripts** (run from the repository root after building into `build/`; CI runs all of them):
+- RTU E2E: `bash scripts/test_with_mbpoll_comprehensive.sh`
+- TCP E2E: `bash scripts/test_with_mbpoll_tcp.sh` (uses testable_tcp_slave)
+- Master tests: `bash scripts/test_master_comprehensive.sh`
+- Interoperability with pymodbus: `scripts/test_interop_pymodbus.py` (see above)
 
 ### Run CI locally
 
@@ -527,12 +611,25 @@ The project maintains comprehensive test coverage (library `src/` typically 90%+
 mkdir -p build-cov && cd build-cov
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DCOVERAGE=ON -DBUILD_EXAMPLES=ON
 make -j$(nproc)
-make coverage-run_tests
-# HTML report: build-cov/coverage-run_tests/index.html
-# Summary: lcov --list build-cov/filtered-run_tests.info
+make coverage-super_modbus_tests
+# HTML report: build-cov/coverage-super_modbus_tests/index.html
+# Summary: lcov --list build-cov/filtered-super_modbus_tests.info
 ```
 
 When building with GCC, coverage uses GCC's `gcov` so `.gcda` data is read correctly. With Clang, the project uses the `gcov-llvm-wrapper.sh` script.
+
+## Upgrading from 0.1
+
+Version 0.2 changes the API in a few places:
+
+| 0.1 | 0.2 |
+|---|---|
+| Register values are `int16_t` | Register values are `uint16_t`, as on the wire. Cast where a device defines a register as signed. |
+| A response succeeded if `GetExceptionCode() == ExceptionCode::kAcknowledge` | `response.IsException()`; the code of a successful response is `ExceptionCode::kNone`. `kAcknowledge` (05) is now only the Modbus exception of that name. |
+| `SetException()`, `ExceptionCode::kInvalidExceptionCode` | Removed: `SetExceptionCode(code)` makes a response an exception unless `code` is `kNone` |
+| `MasterBase::kDefaultTimeoutMs` | `SetTimeout()` / `GetTimeout()`, and `SetRetries()` |
+| A TCP slave treats unit 0 as a broadcast and does not answer | A TCP slave answers unit 0 and 255 like its own unit id. Broadcast exists on serial lines only. |
+| `hello_world()` and the `super-modbus` executable | Removed; `super_modbus/super_modbus.hpp` now includes the whole library |
 
 ## Contributing
 
@@ -540,7 +637,7 @@ When building with GCC, coverage uses GCC's `gcov` so `.gcda` data is read corre
 2. Create a feature branch
 3. Make your changes
 4. Ensure all tests pass: `cd build && ctest`
-5. Run code formatting: `clang-format -i <files>`
+5. Run code formatting: `clang-format -i <files>`. CI checks with clang-format 21.1.8, and other versions format some code differently; `pipx install clang-format==21.1.8` gets you the same one.
 6. Submit a pull request
 
 ### Git Hooks (Recommended)

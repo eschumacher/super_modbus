@@ -29,7 +29,7 @@ TEST(RTUMaster, RequestEncoding) {
   request.SetAddressSpan({0, 5});
 
   // Send request (this will encode and write to transport)
-  auto response = master.SendRequest(request, 0);  // 0 timeout for test
+  auto response = master.SendRequest(request, 1);  // 1 ms: a timeout of 0 waits forever
   // Response will be empty since no data in transport, but encoding should work
 
   // Verify the frame was written correctly
@@ -78,7 +78,7 @@ TEST(RTUFrame, EncodeDecodeResponse) {
   static constexpr uint8_t kSlaveId{3};
 
   RtuResponse response{kSlaveId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(0x12);  // Low byte of first register
   response.EmplaceBack(0x34);  // High byte of first register
 
@@ -89,7 +89,7 @@ TEST(RTUFrame, EncodeDecodeResponse) {
   ASSERT_TRUE(decoded.has_value());
   EXPECT_EQ(decoded->GetSlaveId(), kSlaveId);
   EXPECT_EQ(decoded->GetFunctionCode(), FunctionCode::kReadHR);
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
 
   auto data = decoded->GetData();
   ASSERT_EQ(data.size(), 2);

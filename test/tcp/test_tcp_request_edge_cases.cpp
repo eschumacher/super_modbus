@@ -26,35 +26,37 @@ TEST(TCPRequestEdgeCases, GetAddressSpanInsufficientData) {
   EXPECT_FALSE(span.has_value());
 }
 
+// Using a setter that does not belong to the request's function code is a programming error: it asserts in debug
+// builds and returns false in release builds
 TEST(TCPRequestEdgeCases, SetAddressSpanInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadExceptionStatus}};
   AddressSpan span{0, 10};
 
-  EXPECT_DEATH(request.SetAddressSpan(span), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetAddressSpan(span)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteSingleRegisterDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
 
-  EXPECT_DEATH(request.SetWriteSingleRegisterData(0, 100), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetWriteSingleRegisterData(0, 100)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteSingleCoilDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
 
-  EXPECT_DEATH(request.SetWriteSingleCoilData(0, true), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetWriteSingleCoilData(0, true)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteMultipleRegistersDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
-  std::vector<int16_t> values{100, 200};
+  std::vector<uint16_t> values{100, 200};
 
-  EXPECT_DEATH(request.SetWriteMultipleRegistersData(0, 2, values), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetWriteMultipleRegistersData(0, 2, values)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteMultipleRegistersDataCountMismatch) {
   TcpRequest request{{0, 1, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> values{100, 200, 300};
+  std::vector<uint16_t> values{100, 200, 300};
 
   // Count is 2 but values.size() is 3
   bool result = request.SetWriteMultipleRegistersData(0, 2, values);
@@ -65,7 +67,7 @@ TEST(TCPRequestEdgeCases, SetWriteMultipleCoilsDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
   std::array<bool, 2> values{true, false};
 
-  EXPECT_DEATH(request.SetWriteMultipleCoilsData(0, 2, values), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetWriteMultipleCoilsData(0, 2, values)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteMultipleCoilsDataCountMismatch) {
@@ -81,7 +83,7 @@ TEST(TCPRequestEdgeCases, SetDiagnosticsDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
   std::vector<uint8_t> data{0x12, 0x34};
 
-  EXPECT_DEATH(request.SetDiagnosticsData(0x0001, data), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetDiagnosticsData(0x0001, data)), ".*");
 }
 
 // Covers overflow check: total_size = 2 + data.size() must not exceed SIZE_MAX
@@ -97,19 +99,19 @@ TEST(TCPRequestEdgeCases, SetDiagnosticsData_DataSizeOverflow) {
 TEST(TCPRequestEdgeCases, SetMaskWriteRegisterDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
 
-  EXPECT_DEATH(request.SetMaskWriteRegisterData(0, 0xFF00, 0x00FF), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetMaskWriteRegisterData(0, 0xFF00, 0x00FF)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetReadWriteMultipleRegistersDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
-  std::vector<int16_t> write_values{100, 200};
+  std::vector<uint16_t> write_values{100, 200};
 
-  EXPECT_DEATH(request.SetReadWriteMultipleRegistersData(0, 3, 10, 2, write_values), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetReadWriteMultipleRegistersData(0, 3, 10, 2, write_values)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetReadWriteMultipleRegistersDataCountMismatch) {
   TcpRequest request{{0, 1, FunctionCode::kReadWriteMultRegs}};
-  std::vector<int16_t> write_values{100, 200, 300};
+  std::vector<uint16_t> write_values{100, 200, 300};
 
   // Write count is 2 but write_values.size() is 3
   bool result = request.SetReadWriteMultipleRegistersData(0, 3, 10, 2, write_values);
@@ -119,14 +121,14 @@ TEST(TCPRequestEdgeCases, SetReadWriteMultipleRegistersDataCountMismatch) {
 TEST(TCPRequestEdgeCases, SetReadFIFOQueueDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
 
-  EXPECT_DEATH(request.SetReadFIFOQueueData(0x1234), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetReadFIFOQueueData(0x1234)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetReadFileRecordDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
   std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> file_records{{1, 0, 5}};
 
-  EXPECT_DEATH(request.SetReadFileRecordData(file_records), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetReadFileRecordData(file_records)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetReadFileRecordDataEmpty) {
@@ -177,15 +179,15 @@ TEST(TCPRequestEdgeCases, SetReadFileRecordData_ByteCountOverflow) {
 
 TEST(TCPRequestEdgeCases, SetWriteFileRecordDataInvalidFunction) {
   TcpRequest request{{0, 1, FunctionCode::kReadHR}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records{{1, 0, {100, 200, 300}}};
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records{{1, 0, {100, 200, 300}}};
 
   // This should assert in debug builds
-  EXPECT_DEATH(request.SetWriteFileRecordData(file_records), ".*");
+  EXPECT_DEBUG_DEATH(EXPECT_FALSE(request.SetWriteFileRecordData(file_records)), ".*");
 }
 
 TEST(TCPRequestEdgeCases, SetWriteFileRecordDataEmpty) {
   TcpRequest request{{0, 1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records;
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records;
 
   bool result = request.SetWriteFileRecordData(file_records);
   EXPECT_FALSE(result);  // Empty file records should fail
@@ -193,10 +195,10 @@ TEST(TCPRequestEdgeCases, SetWriteFileRecordDataEmpty) {
 
 TEST(TCPRequestEdgeCases, SetWriteFileRecordDataTooMany) {
   TcpRequest request{{0, 1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records;
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records;
   // Add 256 records (max is 255)
   for (int i = 0; i < 256; ++i) {
-    file_records.emplace_back(1, i, std::vector<int16_t>{100, 200});
+    file_records.emplace_back(1, i, std::vector<uint16_t>{100, 200});
   }
 
   bool result = request.SetWriteFileRecordData(file_records);
@@ -207,8 +209,8 @@ TEST(TCPRequestEdgeCases, SetWriteFileRecordDataTooMany) {
 TEST(TCPRequestEdgeCases, SetWriteFileRecordData_TotalSizeExceedsLimit) {
   TcpRequest request{{0, 1, FunctionCode::kWriteFileRecord}};
   // One record with 123 registers: 1 + 7 + 123*2 = 254 > 252
-  std::vector<int16_t> large_record(123, 0);
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records;
+  std::vector<uint16_t> large_record(123, 0);
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records;
   file_records.emplace_back(1, 0, large_record);
 
   bool result = request.SetWriteFileRecordData(file_records);
@@ -283,7 +285,7 @@ TEST(TCPRequestEdgeCases, ValidWriteSingleCoilOff) {
 
 TEST(TCPRequestEdgeCases, ValidWriteMultipleRegisters) {
   TcpRequest request{{0, 1, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> values{100, 200, 300, 400};
+  std::vector<uint16_t> values{100, 200, 300, 400};
 
   bool result = request.SetWriteMultipleRegistersData(0, 4, values);
   EXPECT_TRUE(result);
@@ -307,7 +309,7 @@ TEST(TCPRequestEdgeCases, ValidWriteMultipleCoils) {
 
 TEST(TCPRequestEdgeCases, ValidReadWriteMultipleRegisters) {
   TcpRequest request{{0, 1, FunctionCode::kReadWriteMultRegs}};
-  std::vector<int16_t> write_values{100, 200};
+  std::vector<uint16_t> write_values{100, 200};
 
   bool result = request.SetReadWriteMultipleRegistersData(0, 3, 10, 2, write_values);
   EXPECT_TRUE(result);
@@ -359,8 +361,8 @@ TEST(TCPRequestEdgeCases, ValidReadFileRecord) {
 
 TEST(TCPRequestEdgeCases, ValidWriteFileRecord) {
   TcpRequest request{{0, 1, FunctionCode::kWriteFileRecord}};
-  std::vector<std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records{{1, 0, {100, 200, 300}},
-                                                                                 {1, 1, {400, 500}}};
+  std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> file_records{{1, 0, {100, 200, 300}},
+                                                                                  {1, 1, {400, 500}}};
 
   bool result = request.SetWriteFileRecordData(file_records);
   EXPECT_TRUE(result);

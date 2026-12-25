@@ -253,7 +253,7 @@ TEST(TCPFrameEdgeCases, DecodeResponseNormalWithNoData) {
   ASSERT_TRUE(decoded.has_value());
   EXPECT_EQ(decoded->GetUnitId(), 0x01);
   EXPECT_EQ(decoded->GetFunctionCode(), FunctionCode::kReadExceptionStatus);
-  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kAcknowledge);
+  EXPECT_EQ(decoded->GetExceptionCode(), ExceptionCode::kNone);
   EXPECT_EQ(decoded->GetData().size(), 0);
 }
 
@@ -291,9 +291,9 @@ TEST(TCPFrameEdgeCases, EncodeRequestWithLargeData) {
   static constexpr uint8_t kUnitId{1};
 
   TcpRequest request{{kTransactionId, kUnitId, FunctionCode::kWriteMultRegs}};
-  std::vector<int16_t> values;
+  std::vector<uint16_t> values;
   for (int i = 0; i < 100; ++i) {
-    values.push_back(static_cast<int16_t>(i));
+    values.push_back(static_cast<uint16_t>(i));
   }
   request.SetWriteMultipleRegistersData(0, 100, values);
 
@@ -312,7 +312,7 @@ TEST(TCPFrameEdgeCases, EncodeResponseWithLargeData) {
   static constexpr uint16_t kTransactionId{200};
 
   TcpResponse response{kTransactionId, kUnitId, FunctionCode::kReadHR};
-  response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.SetExceptionCode(ExceptionCode::kNone);
   response.EmplaceBack(200);  // Byte count
   for (int i = 0; i < 100; ++i) {
     response.EmplaceBack(static_cast<uint8_t>(i & 0xFF));

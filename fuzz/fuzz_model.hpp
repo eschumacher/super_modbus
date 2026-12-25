@@ -1,0 +1,137 @@
+#pragma once
+
+// A small data model for the fuzzers. It answers some addresses, refuses others, and on purpose misreports sizes for a
+// few, because a server must stay within its buffers whatever the application behind it does.
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "super_modbus/core/core.hpp"
+
+namespace fuzz {
+
+/** @brief Stop the fuzzer: an invariant of the library does not hold. */
+inline void Require(bool condition) {
+  if (!condition) {
+    __builtin_trap();
+  }
+}
+
+class Model final : public supermb::core::DataModel {
+ public:
+  using ExceptionCode = supermb::ExceptionCode;
+
+  Model() {
+    memset(registers_, 0, sizeof(registers_));
+    memset(bits_, 0, sizeof(bits_));
+  }
+
+  ExceptionCode ReadCoils(uint16_t address, supermb::core::MutableBitView out) override {
+    return ReadBits(address, out);
+  }
+  ExceptionCode ReadDiscreteInputs(uint16_t address, supermb::core::MutableBitView out) override {
+    return ReadBits(address, out);
+  }
+  ExceptionCode ReadHoldingRegisters(uint16_t address, supermb::core::MutableRegisterView out) override {
+    return ReadRegisters(address, out);
+  }
+  ExceptionCode ReadInputRegisters(uint16_t address, supermb::core::MutableRegisterView out) override {
+    return ReadRegisters(address, out);
+  }
+  ExceptionCode WriteCoils(uint16_t address, supermb::core::BitView values) override {
+    if (!InRange(address, values.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+      bits_[(address + i) % kSize] = values[i];
+    }
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode WriteHoldingRegisters(uint16_t address, supermb::core::RegisterView values) override {
+    if (!InRange(address, values.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+      registers_[(address + i) % kSize] = values[i];
+    }
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode ReadFifo(uint16_t address, supermb::core::MutableRegisterView out, uint16_t &count) override {
+    // The low byte is the fill level, which may be more than a queue can report
+    count = static_cast<uint16_t>(address & 0xFF);
+    for (size_t i = 0; i < out.size() && i < count; ++i) {
+      out.Set(i, static_cast<uint16_t>(address + i));
+    }
+    return (address & 0x8000) != 0 ? ExceptionCode::kIllegalDataAddress : ExceptionCode::kNone;
+  }
+  ExceptionCode ReadFileRecord(uint16_t file, uint16_t record, supermb::core::MutableRegisterView out) override {
+    for (size_t i = 0; i < out.size(); ++i) {
+      out.Set(i, static_cast<uint16_t>(file ^ record ^ i));
+    }
+    return file == 0 ? ExceptionCode::kIllegalDataAddress : ExceptionCode::kNone;
+  }
+  ExceptionCode WriteFileRecord(uint16_t file, uint16_t /*record*/, supermb::core::RegisterView values) override {
+    uint16_t sum = 0;
+    for (size_t i = 0; i < values.size(); ++i) {
+      sum = static_cast<uint16_t>(sum + values[i]);  // read every value
+    }
+    return file == 0 || sum == 0xFFFF ? ExceptionCode::kIllegalDataAddress : ExceptionCode::kNone;
+  }
+  ExceptionCode ReadExceptionStatus(uint8_t &status) override {
+    status = 0x5A;
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode ReportServerId(supermb::core::ByteSpan out, size_t &size) override {
+    size = report_size_;  // may claim more than `out` holds
+    memset(out.data(), 0x11, size < out.size() ? size : out.size());
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode Diagnostics(uint16_t sub_function, supermb::core::ByteView data, supermb::core::ByteSpan out,
+                            size_t &size) override {
+    size = sub_function == 0xFFFF ? out.size() + 1 : data.size();  // one sub-function claims too much
+    memcpy(out.data(), data.data(), data.size() < out.size() ? data.size() : out.size());
+    return sub_function == 0x7777 ? ExceptionCode::kServerDeviceBusy : ExceptionCode::kNone;
+  }
+  ExceptionCode HandleCustom(uint8_t function_code, supermb::core::ByteView request, supermb::core::ByteSpan out,
+                             size_t &size) override {
+    if (function_code < 0x41 || function_code > 0x48) {
+      return ExceptionCode::kIllegalFunction;
+    }
+    size = function_code == 0x48 ? out.size() + 7 : request.size();
+    memcpy(out.data(), request.data(), request.size() < out.size() ? request.size() : out.size());
+    return ExceptionCode::kNone;
+  }
+
+  /** @brief What ReportServerId() claims to have written. */
+  void SetReportSize(size_t size) { report_size_ = size; }
+
+ private:
+  static constexpr size_t kSize = 512;
+
+  static bool InRange(uint16_t address, size_t count) { return address < 0x4000 && address + count <= 0x4000; }
+
+  ExceptionCode ReadBits(uint16_t address, supermb::core::MutableBitView out) {
+    if (!InRange(address, out.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+      out.Set(i, bits_[(address + i) % kSize]);
+    }
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode ReadRegisters(uint16_t address, supermb::core::MutableRegisterView out) {
+    if (!InRange(address, out.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+      out.Set(i, registers_[(address + i) % kSize]);
+    }
+    return ExceptionCode::kNone;
+  }
+
+  uint16_t registers_[kSize];
+  bool bits_[kSize];
+  size_t report_size_ = 2;
+};
+
+}  // namespace fuzz

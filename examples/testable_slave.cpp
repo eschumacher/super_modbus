@@ -2,8 +2,8 @@
  * @file testable_slave.cpp
  * @brief Testable Modbus RTU Slave for use with Modbus Poll
  *
- * This is a complete, ready-to-use slave application that can be tested
- * with Modbus Poll or similar Modbus testing software.
+ * A slave on a real serial port (8 data bits, even parity, 1 stop bit) that can be tested with Modbus Poll, mbpoll or
+ * any other Modbus master.
  *
  * Usage:
  *   ./testable_slave <serial_port> [baud_rate] [slave_id]
@@ -11,8 +11,7 @@
  * Example:
  *   ./testable_slave /dev/ttyUSB0 9600 1
  *
- * To use with real hardware, implement a ByteTransport for your serial port.
- * See serial_transport.hpp for a POSIX implementation.
+ * Without hardware, socat makes a pair of connected virtual ports (see scripts/create_virtual_ports.sh).
  */
 
 #include <iostream>
@@ -20,8 +19,8 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
 
 // Global flag for graceful shutdown
 volatile bool g_running = true;
@@ -32,7 +31,6 @@ void signal_handler([[maybe_unused]] int signal) {
 
 int main(int argc, const char *argv[]) {
   using supermb::AddressSpan;
-  using supermb::MemoryTransport;
   using supermb::RtuSlave;
 
   // Parse command line arguments
@@ -49,8 +47,6 @@ int main(int argc, const char *argv[]) {
     std::cerr << "  " << argv[0] << " /dev/ttyUSB0 19200\n";
     std::cerr << "  " << argv[0] << " /dev/ttyUSB0 9600 5\n";
     std::cerr << "\n";
-    std::cerr << "Note: This example uses MemoryTransport for demonstration.\n";
-    std::cerr << "      For real hardware, implement ByteTransport for your serial port.\n";
     return 1;
   }
 
@@ -62,8 +58,11 @@ int main(int argc, const char *argv[]) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  // Use SerialTransport (see examples/serial_transport.hpp) for real hardware
-  MemoryTransport transport;
+  supermb::SerialTransport transport(port, baud_rate);
+  if (!transport.IsOpen()) {
+    std::cerr << "Error: cannot open " << port << "\n";
+    return 1;
+  }
 
   // Create slave
   RtuSlave slave(slave_id);
@@ -85,7 +84,7 @@ int main(int argc, const char *argv[]) {
   std::cout << "  Discrete Inputs: 0-49 (read-only)\n";
 
   // Set up FIFO queue at address 0
-  std::vector<int16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
+  std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
   std::cout << "  FIFO Queue at address 0: " << fifo_data.size() << " entries\n";
 
@@ -99,7 +98,7 @@ int main(int argc, const char *argv[]) {
   std::cout << "  Serial Port: " << port << "\n";
   std::cout << "  Baud Rate: " << baud_rate << "\n";
   std::cout << "  Data Bits: 8\n";
-  std::cout << "  Parity: Even (or None)\n";
+  std::cout << "  Parity: Even\n";
   std::cout << "  Stop Bits: 1\n";
   std::cout << "  Slave ID: " << static_cast<int>(slave_id) << "\n";
   std::cout << "\n";
@@ -109,15 +108,8 @@ int main(int argc, const char *argv[]) {
   // Initialize some register values for testing
   // In a real application, these would come from your hardware/application
   // For demonstration, we'll set some initial values
-  {
-    using supermb::FunctionCode;
-    using supermb::RtuRequest;
-    RtuRequest init_req{{slave_id, FunctionCode::kWriteSingleReg}};
-    init_req.SetWriteSingleRegisterData(0, 0x1234);
-    slave.Process(init_req);
-    init_req.SetWriteSingleRegisterData(1, 0x5678);
-    slave.Process(init_req);
-  }
+  slave.SetHoldingRegister(0, 0x1234);
+  slave.SetHoldingRegister(1, 0x5678);
 
   // Poll loop
   uint32_t request_count = 0;

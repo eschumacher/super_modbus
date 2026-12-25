@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>  // not <cstdint>: core/ must build without a C++ standard library
 
 namespace supermb {
 

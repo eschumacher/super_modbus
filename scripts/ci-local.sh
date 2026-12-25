@@ -88,13 +88,15 @@ echo -e "${BLUE}=== 4. Integration tests (filters) ===${NC}"
 RUN_TESTS="./test/run_tests"
 [ -f "./run_tests" ] && RUN_TESTS="./run_tests"
 if [ -f "$RUN_TESTS" ]; then
-  $RUN_TESTS --gtest_filter="*Integration*" || true
+  $RUN_TESTS --gtest_filter="*Integration*"
 fi
 echo -e "${GREEN}✓ Integration filters OK${NC}"
 echo ""
 
 echo -e "${BLUE}=== 5. example_loopback (E2E) ===${NC}"
 if [ -f "./example_loopback" ]; then
+  ./example_core > /dev/null
+  ./example_bare_metal > /dev/null
   timeout 30 ./example_loopback
   echo -e "${GREEN}✓ example_loopback OK${NC}"
 else

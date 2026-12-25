@@ -33,7 +33,6 @@ add_executable(super_modbus_tests
 # The target cannot be called run_tests: Visual Studio generators have a built-in RUN_TESTS target, and names differing
 # only in case collide there. The program keeps its name.
 set_target_properties(super_modbus_tests PROPERTIES OUTPUT_NAME run_tests)
-target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)
 super_modbus_warnings(super_modbus_tests)
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # GoogleTest's TYPED_TEST_SUITE(name, types) leaves a variadic macro parameter empty, which C++17 does not allow
@@ -55,6 +54,13 @@ target_link_libraries(super_modbus_tests PRIVATE
   gtest_main
   ${PROJECT_NAME}-lib
 )
+
+# The transports for real sockets and serial ports, where there are any
+if (SUPER_MODBUS_HAS_TRANSPORTS)
+    find_package(Threads REQUIRED)
+    target_sources(super_modbus_tests PRIVATE transport/test_os_transports.cpp)
+    target_link_libraries(super_modbus_tests PRIVATE ${PROJECT_NAME}-transports Threads::Threads)
+endif()
 
 include(GoogleTest)
 gtest_discover_tests(super_modbus_tests)

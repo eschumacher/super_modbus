@@ -35,7 +35,7 @@
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/tcp/tcp_master.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
-#include "tcp_transport.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
 
 namespace {
 
@@ -193,7 +193,7 @@ Result Blocking(const std::string &name, int iterations) {
   SocketPair sockets;
   std::atomic<bool> stop{false};
   std::thread device([fd = sockets.fds[1], &stop] {
-    supermb::TcpConnectionTransport transport(fd);
+    supermb::TcpTransport transport(fd);
     Slave slave(1);
     slave.AddHoldingRegisters({0, 100});
     while (!stop) {
@@ -202,7 +202,7 @@ Result Blocking(const std::string &name, int iterations) {
   });
   Result result;
   {
-    supermb::TcpConnectionTransport transport(sockets.fds[0]);
+    supermb::TcpTransport transport(sockets.fds[0]);
     Master master(transport);
     result = Measure(name, iterations, [&master] {
       const auto registers = master.ReadHoldingRegisters(1, 0, kRegisters);

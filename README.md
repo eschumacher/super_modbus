@@ -9,11 +9,12 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 
 - **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
+- **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
 - **Modbus ASCII Support**: ASCII hex framing with LRC (same PDU as RTU)
-- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpClientTransport` (see `examples/udp_transport.hpp`)
-- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with a TCP `ByteTransport` (e.g. `TcpConnectionTransport`)
+- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpTransport`
+- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with `TcpTransport`
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
@@ -27,9 +28,12 @@ Everything that is Modbus lives in one portable core that performs no I/O. The b
 
 ```text
 ┌───────────────────────────────────────────────────────────┐
+│ Transports (optional; Linux, macOS, Windows)              │
+│ TcpTransport, TcpListener, UdpTransport, SerialTransport  │
+├───────────────────────────────────────────────────────────┤
 │ Blocking classes (C++17)                                  │
 │ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
-│ over your ByteTransport                                   │
+│ over any ByteTransport: one of the above, or your own     │
 ├───────────────────────────────────────────────────────────┤
 │ Portable core (C++11, header-only, supermb::core)         │
 │   Client<Framing>          ServerSession<Framing>         │
@@ -40,7 +44,8 @@ Everything that is Modbus lives in one portable core that performs no I/O. The b
 
 | Use | When |
 |---|---|
-| Blocking classes | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Blocking classes + transports | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Blocking classes + your own transport | You have threads and a way to wait for bytes, but not one of these operating systems (an RTOS, a vendor's serial driver, a radio) |
 | Core | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, or your own data storage |
 
 ### Portable core
@@ -124,7 +129,9 @@ if (client.NextTimeout(now_ms, wait_ms)) {
 ```cpp
 #include "super_modbus/tcp/tcp_master.hpp"   // or rtu/rtu_master.hpp, ascii/ascii_master.hpp
 
-MyTransport transport;                // your ByteTransport: see below, and examples/ for sockets and serial ports
+#include "super_modbus/transport/tcp_transport.hpp"
+
+auto transport = supermb::TcpTransport::Connect("192.168.1.20", 502);   // or SerialTransport, UdpTransport, your own
 supermb::TcpMaster master(transport);
 
 // How long to wait for an answer, and how often to ask again when none (or a damaged one) arrives
@@ -189,11 +196,40 @@ Threads: masters and slaves are not synchronized. Use a master from one thread a
 
 To include everything at once: `#include "super_modbus/super_modbus.hpp"`.
 
+### Transports for TCP, UDP and serial ports
+
+`super-modbus-transports` is a separate small library with `ByteTransport` implementations for Linux, macOS and Windows. Nothing else depends on it: the core and the blocking classes build without it (`-DSUPER_MODBUS_TRANSPORTS=OFF`, and automatically on other systems).
+
+```cpp
+#include "super_modbus/transport/serial_transport.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
+#include "super_modbus/transport/udp_transport.hpp"
+
+// Client side
+auto tcp = supermb::TcpTransport::Connect("plc.example", 502, 3000);   // name or address, port, connect timeout in ms
+supermb::SerialTransport serial("/dev/ttyUSB0", 19200);                // 8E1 by default; "COM3" on Windows
+supermb::SerialTransport other("/dev/ttyUSB1", 9600, 'N', 8, 2);       // parity, data bits, stop bits
+auto udp = supermb::UdpTransport::Connect("192.168.1.20", 502);        // use it with TcpMaster
+if (!tcp.IsOpen()) { /* could not connect */ }
+
+// Server side
+supermb::TcpListener listener("0.0.0.0", 502);
+supermb::TcpSlave slave(1);
+while (running) {
+    supermb::TcpTransport client = listener.Accept(100);   // waits up to 100 ms; not open if nobody came
+    while (running && client.IsOpen()) {                   // closed when the client leaves
+        slave.Poll(client, 100);
+    }
+}
+```
+
+All of them wait for bytes in the operating system (`poll`, `select`, serial port timeouts), so nothing sleeps and a reply is seen the moment it arrives. Sockets have `TCP_NODELAY` set and never raise `SIGPIPE`. `Handle()` gives you the socket for your own event loop. They are tested against the real operating system on Linux, macOS and Windows in CI, with one exception: CI has no serial ports on Windows, so `SerialTransport` is only compiled there, not run.
+
+For many TCP clients at once, either give each connection a thread and a `TcpTransport`, or use the core's `ServerSession` in one event loop (`examples/example_tcp_server.cpp`).
+
 ### Implementing Custom Transport
 
-The library intentionally does not include platform-specific transport implementations (serial ports, TCP sockets, etc.). Instead, you implement the `ByteTransport` interface for your specific communication mechanism. This keeps the library portable and allows you to use any I/O mechanism you prefer.
-
-A transport is two functions (three if it buffers what it writes):
+For anything else (an RTOS, a vendor's UART driver, TLS, a radio, a test double), implement the `ByteTransport` interface. A transport is two functions (three if it buffers what it writes):
 
 ```cpp
 #include "super_modbus/transport/byte_transport.hpp"
@@ -219,14 +255,14 @@ public:
 };
 ```
 
-**Where the blocking classes wait.** They have no sleep and no polling loop of their own: whenever they need bytes, they call `Read()` with the time that is left, and the transport waits in the operating system. A reply is therefore processed the moment it arrives. `timeout_ms` is `0` for "do not wait" and `supermb::kWaitForever` for "no limit". `examples/posix_wait.hpp` shows the wait for a POSIX file descriptor.
+**Where the blocking classes wait.** They have no sleep and no polling loop of their own: whenever they need bytes, they call `Read()` with the time that is left, and the transport waits in the operating system. A reply is therefore processed the moment it arrives. `timeout_ms` is `0` for "do not wait" and `supermb::kWaitForever` for "no limit". `src/transport/os_socket.cpp` shows the wait for a POSIX file descriptor and for a Windows socket.
 
 - A master waits for at most its timeout (`SetTimeout()`, default 1000 ms).
 - `slave.Poll(transport)` returns at once if no request is waiting, for loops that have other work to do. `slave.Poll(transport, wait_ms)` waits up to `wait_ms` for a request, so a thread that only serves requests needs no sleep: `while (running) slave.Poll(transport, 100);`
 - If your platform has nothing to wait on, derive from `supermb::PollingTransport` and implement `ReadAvailable()` (return what has arrived, without waiting). It then waits by asking again every millisecond, which costs up to a millisecond per exchange; it is the only place in the library that sleeps.
 - If you do not want any call to block, use the event-driven `core::Client` and `core::ServerSession` of the [portable core](#portable-core), which never wait at all.
 
-The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `examples/udp_transport.hpp`.
+The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `src/transport/udp_transport.cpp`.
 
 The `MemoryTransport` class is provided for testing purposes only.
 
@@ -298,9 +334,16 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
 # Release build without examples
 cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=OFF
 
+# Without the TCP, UDP and serial transports (they are also left out on systems other than Linux, macOS, Windows)
+cmake .. -DSUPER_MODBUS_TRANSPORTS=OFF
+
+# For Windows from Linux, with MinGW-w64
+cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/mingw-w64-x86_64.cmake -DBUILD_TESTS=OFF
+
 # Build specific targets
 cd build
 make super-modbus-lib          # Just the library
+make super-modbus-transports   # ... and the TCP, UDP and serial transports
 make example_master            # Master example
 make example_slave             # Slave example
 make example_loopback         # Loopback example
@@ -324,8 +367,9 @@ Headers are installed to `include/super_modbus/`, the library to `lib/`.
 find_package(super-modbus REQUIRED)        # installed, or:
 add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
 
-target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++17
-target_link_libraries(app PRIVATE super-modbus::super-modbus-core)  # portable core only, C++11
+target_link_libraries(app PRIVATE super-modbus::super-modbus-transports)  # blocking classes + TCP, UDP, serial
+target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)         # blocking classes, C++17
+target_link_libraries(app PRIVATE super-modbus::super-modbus-core)        # portable core only, C++11
 ```
 
 Without CMake, the core needs nothing but `include/` on the include path.
@@ -357,7 +401,7 @@ make
 ./testable_tcp_slave 127.0.0.1 5502 1     # TCP slave (test with mbpoll -m tcp ...)
 ```
 
-[`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and describes the serial, TCP and UDP transports in `examples/` that you can copy. The programs that open sockets or serial ports are built on Linux only.
+[`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and how to write a transport of your own. The blocking examples build wherever the transports do (Linux, macOS, Windows); `example_event_loop` and `example_tcp_server` run their own `poll()` loop and are built on Linux only.
 
 ## Testing
 
@@ -544,7 +588,7 @@ mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
 To test with Modbus Poll or similar Windows software:
 
 1. **Build the library and examples** (see Building section)
-2. **Implement serial transport** (see `examples/serial_transport.hpp` for a POSIX reference)
+2. **Use `supermb::SerialTransport`** with the COM port's name (`COM3`); `testable_slave` does
 3. **Set up virtual ports** (use com0com on Windows or bridge WSL2 ports)
 4. **Run testable slave**: `./testable_slave <port> <baud> <slave_id>`
 5. **Connect Modbus Poll** to the serial port with matching settings:

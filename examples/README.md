@@ -45,11 +45,11 @@ mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
 
 ## Blocking classes
 
-These use `RtuMaster`, `TcpSlave` and the like, which read and write through a `ByteTransport` that you provide and block until they have an answer.
+These use `RtuMaster`, `TcpSlave` and the like, which read and write through a `ByteTransport` and block until they have an answer. The programs that talk to the outside world use the library's own `TcpTransport`, `TcpListener` and `SerialTransport` and build on Linux, macOS and Windows.
 
 ### `example_master.cpp`
 
-A master over TCP or a serial port: sets a timeout and a retry count, reads and writes registers and coils, and shows how to tell a timeout from a device exception from a request that cannot be sent. Exits non-zero if a step fails, so it doubles as a smoke test against any device with the registers it uses. Linux.
+A master over TCP or a serial port: sets a timeout and a retry count, reads and writes registers and coils, and shows how to tell a timeout from a device exception from a request that cannot be sent. Exits non-zero if a step fails, so it doubles as a smoke test against any device with the registers it uses.
 
 ```bash
 ./build/example_master tcp 127.0.0.1 5502        # address port [unit]
@@ -58,7 +58,7 @@ A master over TCP or a serial port: sets a timeout and a retry count, reads and 
 
 ### `example_slave.cpp`
 
-A small "thermostat" over TCP on `TcpSlave`: it maps registers and coils, serves requests, and updates its own values between them. Linux.
+A small "thermostat" over TCP on `TcpSlave`: it maps registers and coils, serves requests, and updates its own values between them.
 
 ```bash
 ./build/example_slave 5502
@@ -74,17 +74,17 @@ A master and a slave in one process joined by `MemoryTransport`. No hardware, no
 
 ## Transports
 
-The library never opens a port or a socket. These headers are working `ByteTransport` implementations for Linux that you can copy or use as a reference for your platform:
+For Linux, macOS and Windows the library brings its own, in the `super-modbus-transports` target:
 
 | Header | Transport |
 |---|---|
-| `serial_transport.hpp` | Serial port with termios (8E1 by default) |
-| `tcp_transport.hpp` | Connected TCP socket, plus `TcpConnect()` and `TcpListen()` |
-| `udp_transport.hpp` | UDP client; use it with `TcpMaster`, since Modbus UDP uses the TCP frame format |
+| `super_modbus/transport/tcp_transport.hpp` | `TcpTransport` (a connection; `TcpTransport::Connect()`) and `TcpListener` (`Accept()`) |
+| `super_modbus/transport/udp_transport.hpp` | `UdpTransport`, client or server; use it with `TcpMaster` and `TcpSlave`, since Modbus UDP uses the TCP frame format |
+| `super_modbus/transport/serial_transport.hpp` | `SerialTransport`: a serial port, 8E1 by default |
 
-All three wait for bytes in the kernel (`posix_wait.hpp`), so nothing sleeps and a reply is seen the moment it arrives.
+All of them wait for bytes in the operating system, so nothing sleeps and a reply is seen the moment it arrives. Their sources in `src/transport/` are also the reference for writing your own.
 
-A transport is two functions, plus `Flush()` if it buffers what it writes:
+For any other platform or medium, write one. A transport is two functions, plus `Flush()` if it buffers what it writes:
 
 ```cpp
 class MyTransport : public supermb::ByteTransport {

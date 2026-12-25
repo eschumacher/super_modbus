@@ -69,7 +69,8 @@ jobs:
       run: |
         # .clang-tidy names the checks that are errors (the ones that find defects) and fail this step;
         # everything else is printed as advice
-        find src -name '*.cpp' -print0 | xargs -0 -n 4 -P "$(nproc)" \
+        # (not the sources for Windows, which this machine has no headers for; MSVC and MinGW compile those)
+        find src -name '*.cpp' ! -name '*_windows.cpp' -print0 | xargs -0 -n 4 -P "$(nproc)" \
           clang-tidy -p build --quiet --header-filter='.*/(include/super_modbus|src)/.*'
 
   cppcheck:
@@ -360,13 +361,13 @@ jobs:
         cmake --install build --prefix "$PWD/install"
         cmake -S test/package -B build-package -DCMAKE_PREFIX_PATH="$PWD/install"
         cmake --build build-package
-        ./build-package/use_lib && ./build-package/use_core
+        ./build-package/use_lib && ./build-package/use_core && ./build-package/use_transports
 
     - name: Consume with add_subdirectory
       run: |
         cmake -S test/package -B build-subdirectory -DSUPER_MODBUS_SOURCE_DIR="$PWD"
         cmake --build build-subdirectory -j$(nproc)
-        ./build-subdirectory/use_lib && ./build-subdirectory/use_core
+        ./build-subdirectory/use_lib && ./build-subdirectory/use_core && ./build-subdirectory/use_transports
 
   # Build examples to ensure they compile
   build-examples:
@@ -616,6 +617,24 @@ jobs:
     - name: Run tests
       run: ctest --test-dir build -C Debug --output-on-failure
 
+  # A second Windows compiler, cross-compiling from Linux: the library, its transports and the examples
+  mingw:
+    name: Cross-compile for Windows (MinGW-w64)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake g++-mingw-w64-x86-64-posix
+
+    - name: Build
+      run: |
+        cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
+        cmake --build build-mingw -j$(nproc)
+
   # Random input against everything that parses bytes from the wire, with ASan and UBSan watching
   fuzz:
     name: Fuzzing (libFuzzer)
@@ -820,7 +839,7 @@ jobs:
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
       integration-tests, build-examples, release-build, sanitizers,
-      codeql-analysis, warnings-as-errors, build-matrix, platforms, fuzz, portability,
+      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, fuzz, portability,
       markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis
     ]

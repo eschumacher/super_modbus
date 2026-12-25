@@ -17,8 +17,8 @@
 #include <iostream>
 #include <csignal>
 #include <cstdlib>
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 
 // Global flag for graceful shutdown
 volatile bool g_running = true;
@@ -56,7 +56,7 @@ int main(int argc, const char *argv[]) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  supermb::SerialTransport transport(port, baud_rate);
+  supermb::SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: cannot open " << port << "\n";
     return 1;

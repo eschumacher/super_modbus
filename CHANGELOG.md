@@ -8,6 +8,13 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **`super-modbus-transports`**: an optional library with `TcpTransport`, `TcpListener`, `UdpTransport` (client and
+  server) and `SerialTransport` for Linux, macOS and Windows, installed with the rest
+  (`super-modbus::super-modbus-transports`). They wait in the operating system, never sleep, set `TCP_NODELAY`, and
+  give out their socket for your own event loop. `-DSUPER_MODBUS_TRANSPORTS=OFF` leaves it out. The serial port for
+  Windows is compiled in CI but, for want of a port there, not run.
+- `cmake/toolchains/mingw-w64-x86_64.cmake`, and a CI job that cross-compiles the library, the transports and the
+  examples for Windows with MinGW-w64
 - **Event-driven client** in the core (`core::Client`, `core::Request`, `core::Reply`): start a request, hand over
   the bytes that arrive and the time, and hear how it ended through a callback or by polling. It never sleeps or
   waits, reports a response with the byte that completes it, and tells you when the next timeout is due. Over TCP
@@ -53,8 +60,8 @@ change the API; the "Changed" and "Removed" sections say how.
   its transaction id and dropped, also when it arrives in the middle of a later exchange.
 - `MemoryTransport::GetWrittenData()` returns a `core::ByteView`. `HasData()` and `AvailableBytes()` remain on
   `MemoryTransport` itself for tests.
-- The example transports (`serial_transport.hpp`, `tcp_transport.hpp`, `udp_transport.hpp`) wait with `poll()`, and
-  the example slaves no longer sleep between requests.
+- The example slaves no longer sleep between requests.
+- The blocking examples use the transports of `super-modbus-transports` and build on macOS and Windows too.
 
 ### Removed
 

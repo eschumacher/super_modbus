@@ -19,10 +19,10 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/tcp/tcp_master.hpp"
-#include "tcp_transport.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
 
 namespace {
 
@@ -137,7 +137,8 @@ int main(int argc, const char *argv[]) {
   const auto unit = static_cast<uint8_t>(argc > 4 ? std::atoi(argv[4]) : 1);
 
   if (mode == "tcp") {
-    supermb::TcpConnectionTransport transport(supermb::TcpConnect(argv[2], static_cast<uint16_t>(std::atoi(argv[3]))));
+    supermb::TcpTransport transport =
+        supermb::TcpTransport::Connect(argv[2], static_cast<uint16_t>(std::atoi(argv[3])));
     if (!transport.IsOpen()) {
       std::cerr << "Cannot connect to " << argv[2] << ":" << argv[3] << "\n";
       return 2;
@@ -147,7 +148,7 @@ int main(int argc, const char *argv[]) {
     return Run(master, unit);
   }
   if (mode == "rtu") {
-    supermb::SerialTransport transport(argv[2], std::atoi(argv[3]));
+    supermb::SerialTransport transport(argv[2], static_cast<uint32_t>(std::atoi(argv[3])));
     if (!transport.IsOpen()) {
       std::cerr << "Cannot open " << argv[2] << "\n";
       return 2;

@@ -44,41 +44,22 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 2. Create COM port pair (e.g., COM3 <-> COM4)
 3. Use one port for your application, other for Modbus Poll
 
-## Step 3: Implement Serial Transport
+## Step 3: Serial Transport
 
-You need to implement `ByteTransport` for your serial port. See `examples/serial_transport.hpp` for a POSIX reference implementation.
-
-Quick example using POSIX (Linux):
+Nothing to write: `testable_slave` opens the port with the library's `supermb::SerialTransport`
+(`super_modbus/transport/serial_transport.hpp`), which works on Linux, macOS and Windows (`COM3`). It uses 8 data bits,
+even parity and 1 stop bit unless told otherwise:
 
 ```cpp
-#include <fcntl.h>
-#include <termios.h>
-#include <unistd.h>
-#include <poll.h>
-#include "super_modbus/transport/byte_transport.hpp"
+#include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 
-class PosixSerialTransport : public supermb::ByteTransport {
-  int fd_;
-
-public:
-  PosixSerialTransport(const char* port, int baud_rate) {
-    fd_ = open(port, O_RDWR | O_NOCTTY);
-    // Configure termios settings...
-  }
-
-  int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override {
-    pollfd watched{fd_, POLLIN, 0};
-    const int wait = timeout_ms == supermb::kWaitForever ? -1 : static_cast<int>(timeout_ms);
-    if (poll(&watched, 1, wait) <= 0) {
-      return 0;  // nothing arrived in time
-    }
-    return read(fd_, buffer.data(), buffer.size());
-  }
-
-  int Write(supermb::core::ByteView data) override {
-    return write(fd_, data.data(), data.size());
-  }
-};
+supermb::SerialTransport port("/dev/ttyUSB0", 9600);              // 8E1
+supermb::SerialTransport other("COM3", 19200, 'N', 8, 2);         // 8N2
+supermb::RtuSlave slave(1);
+while (port.IsOpen()) {
+  slave.Poll(port, 100);  // serves a request the moment it arrives
+}
 ```
 
 ## Step 4: Build Testable Slave

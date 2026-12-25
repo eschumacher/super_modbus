@@ -30,7 +30,7 @@
 #include <cstdlib>
 #include <iostream>
 #include "super_modbus/tcp/tcp_slave.hpp"
-#include "tcp_transport.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
 
 namespace {
 
@@ -101,8 +101,8 @@ int main(int argc, const char *argv[]) {
   std::signal(SIGINT, OnSignal);
   std::signal(SIGTERM, OnSignal);
 
-  const int listener = supermb::TcpListen("0.0.0.0", port);
-  if (listener < 0) {
+  supermb::TcpListener listener("0.0.0.0", port);
+  if (!listener.IsOpen()) {
     std::cerr << "Cannot listen on port " << port << "\n";
     return 1;
   }
@@ -116,14 +116,10 @@ int main(int argc, const char *argv[]) {
     thermostat.Step();
 
     // Wait up to 50 ms for a client, so the simulation keeps running while nobody is connected
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(listener, &readable);
-    timeval wait = {0, 50000};
-    if (::select(listener + 1, &readable, nullptr, nullptr, &wait) <= 0) {
+    supermb::TcpTransport client = listener.Accept(50);
+    if (!client.IsOpen()) {
       continue;
     }
-    supermb::TcpConnectionTransport client(::accept(listener, nullptr, nullptr));
     std::cout << "Client connected" << std::endl;
 
     while (g_stop == 0 && client.IsOpen()) {
@@ -135,6 +131,5 @@ int main(int argc, const char *argv[]) {
     std::cout << "Client disconnected" << std::endl;
   }
 
-  ::close(listener);
   return 0;
 }

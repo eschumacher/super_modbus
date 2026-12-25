@@ -13,19 +13,16 @@
  *   ./testable_tcp_slave 127.0.0.1 5502 1
  */
 
-#include "tcp_transport.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#ifdef __linux__
-#include <unistd.h>
-#endif
 
-using supermb::TcpConnectionTransport;
-using supermb::TcpListen;
+using supermb::TcpListener;
 using supermb::TcpSlave;
+using supermb::TcpTransport;
 
 volatile bool g_running = true;
 
@@ -58,9 +55,8 @@ int main(int argc, const char *argv[]) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-#ifdef __linux__
-  int listen_fd = TcpListen(bind_address, port);
-  if (listen_fd < 0) {
+  TcpListener listener(bind_address, port);
+  if (!listener.IsOpen()) {
     std::cerr << "Error: Failed to listen on " << bind_address << ":" << port << "\n";
     std::cerr << "  Check that the port is not in use and you have permission (e.g. 502 may need root).\n";
     return 1;
@@ -97,28 +93,14 @@ int main(int argc, const char *argv[]) {
   uint32_t total_requests = 0;
 
   while (g_running) {
-    timeval timeout{};
-    timeout.tv_sec = 1;
-    timeout.tv_usec = 0;
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(listen_fd, &fds);
-    int ret = select(listen_fd + 1, &fds, nullptr, nullptr, &timeout);
-    if (ret <= 0) {
-      continue;
-    }
-
-    int client_fd = accept(listen_fd, nullptr, nullptr);
-    if (client_fd < 0) {
-      if (g_running) {
-        std::cerr << "accept() failed\n";
-      }
+    // Wait in the listening socket, looking up once a second to see whether it is time to stop
+    TcpTransport transport = listener.Accept(1000);
+    if (!transport.IsOpen()) {
       continue;
     }
 
     std::cout << "Client connected\n";
 
-    TcpConnectionTransport transport(client_fd);
     uint32_t client_requests = 0;
 
     while (g_running && transport.IsOpen()) {
@@ -135,15 +117,6 @@ int main(int argc, const char *argv[]) {
     std::cout << "Client disconnected (processed " << client_requests << " requests)\n";
   }
 
-  close(listen_fd);
   std::cout << "\nShutdown. Total requests: " << total_requests << "\n";
   return 0;
-
-#else
-  (void)bind_address;
-  (void)port;
-  (void)unit_id;
-  std::cerr << "TCP slave is only implemented on Linux/POSIX.\n";
-  return 1;
-#endif
 }

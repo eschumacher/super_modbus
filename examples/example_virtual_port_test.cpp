@@ -18,9 +18,9 @@
  *   ./example_virtual_port_test slave /dev/pts/2 9600 1
  */
 
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 #include <iostream>
 #include <csignal>
 #include <cstdlib>
@@ -44,7 +44,7 @@ void RunMaster(const std::string &port, int baud_rate, uint8_t slave_id) {
   std::cout << "\n";
 
   // Create serial transport
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Failed to open serial port: " << port << "\n";
     std::cerr << "Make sure:\n";
@@ -108,7 +108,7 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   std::cout << "\n";
 
   // Create serial transport
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Failed to open serial port: " << port << "\n";
     std::cerr << "Make sure:\n";

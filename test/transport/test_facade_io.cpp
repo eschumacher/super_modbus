@@ -13,7 +13,6 @@
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/tcp/tcp_master.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
-#include "udp_transport.hpp"
 
 using namespace supermb;  // NOLINT(google-build-using-namespace)
 
@@ -213,41 +212,3 @@ TEST(FacadeSlave, WholeAddressSpace) {
   EXPECT_TRUE(slave.SetHoldingRegister(65535, 5));
   EXPECT_FALSE(slave.SetHoldingRegister(65534, 5));
 }
-
-#ifdef __linux__
-TEST(FacadeIoUdp, TcpMasterWorksOverDatagrams) {
-  const int server = ::socket(AF_INET, SOCK_DGRAM, 0);
-  ASSERT_GE(server, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  ASSERT_EQ(::bind(server, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)), 0);
-  ASSERT_EQ(::getsockname(server, reinterpret_cast<struct sockaddr *>(&address), &length), 0);
-
-  std::thread device([server] {
-    RegisterBank bank(1);
-    bank.HoldingRegisters().AddAddressSpan({0, 100});
-    core::ServerSession<core::MbapFraming> session(bank, 1);
-    for (int i = 0; i < 2; ++i) {
-      uint8_t request[512];
-      uint8_t reply[core::MbapFraming::kMaxAduSize];
-      sockaddr_in client{};
-      socklen_t client_length = sizeof(client);
-      const ssize_t n =
-          ::recvfrom(server, request, sizeof(request), 0, reinterpret_cast<struct sockaddr *>(&client), &client_length);
-      core::ByteView in(request, n > 0 ? static_cast<size_t>(n) : 0);
-      const size_t size = session.Process(in, reply);
-      (void)::sendto(server, reply, size, 0, reinterpret_cast<struct sockaddr *>(&client), client_length);
-    }
-  });
-
-  UdpClientTransport transport("127.0.0.1", ntohs(address.sin_port));
-  TcpMaster master(transport);
-  const std::vector<uint16_t> values(100, 321);
-  EXPECT_TRUE(master.WriteMultipleRegisters(1, 0, values));
-  EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 100), values);
-  device.join();
-  ::close(server);
-}
-#endif

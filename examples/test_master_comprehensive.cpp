@@ -14,9 +14,9 @@
  *   ./test_master_comprehensive /dev/pts/2 /dev/pts/3 9600 1
  */
 
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -41,7 +41,7 @@ void signal_handler([[maybe_unused]] int signal) {
 }
 
 void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Slave failed to open port: " << port << "\n";
     return;
@@ -120,7 +120,7 @@ int main(int argc, const char *argv[]) {
   }
 
   // Create master transport
-  SerialTransport master_transport(master_port, baud_rate);
+  SerialTransport master_transport(master_port, static_cast<uint32_t>(baud_rate));
   if (!master_transport.IsOpen()) {
     std::cerr << "Error: Master failed to open port: " << master_port << "\n";
     g_running = false;

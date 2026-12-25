@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <vector>
 #include "super_modbus/common/address_span.hpp"
 #include "super_modbus/common/exception_code.hpp"
 #include "super_modbus/common/function_code.hpp"
@@ -37,22 +38,21 @@ TEST(EventLog, EventLogPopulation) {
 
   EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 5);
+  ASSERT_GE(data.size(), 7);
+  EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
   // Verify structure (standard Modbus big-endian: high byte first)
-  EXPECT_EQ(data[0], 0x00);  // Status
-  uint16_t event_count = (static_cast<uint16_t>(data[1]) << 8) | data[2];
-  uint16_t message_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  EXPECT_EQ(data[1], 0x00);  // Status
+  EXPECT_EQ(data[2], 0x00);
+  uint16_t event_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t message_count = (static_cast<uint16_t>(data[5]) << 8) | data[6];
 
   EXPECT_GE(event_count, 3);
   EXPECT_GE(message_count, 3);
 
-  // Verify event log entries exist
-  if (data.size() > 5) {
-    size_t entry_count = (data.size() - 5) / 4;  // Each entry is 4 bytes
-    EXPECT_GT(entry_count, 0);
-    EXPECT_LE(entry_count, 64);  // Max 64 entries per Modbus spec
-  }
+  // Newest first: the log request arrived, then the response and arrival of each of the three requests
+  EXPECT_EQ(std::vector<uint8_t>(data.begin() + 7, data.end()),
+            (std::vector<uint8_t>{0x80, 0x40, 0x80, 0x40, 0x80, 0x40, 0x80}));
 }
 
 TEST(EventLog, EventLogOverflow) {
@@ -74,21 +74,18 @@ TEST(EventLog, EventLogOverflow) {
 
   EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 5);
+  ASSERT_GE(data.size(), 7);
+  EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
-  uint16_t event_count = (static_cast<uint16_t>(data[1]) << 8) | data[2];
-  uint16_t message_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t event_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t message_count = (static_cast<uint16_t>(data[5]) << 8) | data[6];
 
   // Event count should continue incrementing
   EXPECT_GE(event_count, 70);
   EXPECT_GE(message_count, 70);
 
   // But log entries should be capped at 64
-  if (data.size() > 5) {
-    size_t entry_count = (data.size() - 5) / 4;
-    EXPECT_LE(entry_count, 64);
-    EXPECT_GE(entry_count, 1);  // Should have at least some entries
-  }
+  EXPECT_EQ(data.size(), 7 + 64);
 }
 
 TEST(EventLog, EventLogContent) {
@@ -112,19 +109,11 @@ TEST(EventLog, EventLogContent) {
 
   EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 5);
+  ASSERT_GE(data.size(), 7);
+  EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
-  // Check that event log contains entries (big-endian: high byte first)
-  if (data.size() > 8) {
-    // First entry should be recent
-    uint16_t event_id1 = (static_cast<uint16_t>(data[5]) << 8) | data[6];
-    uint16_t event_count1 = (static_cast<uint16_t>(data[7]) << 8) | data[8];
-
-    // Event ID should be a function code
-    EXPECT_GT(event_id1, 0);
-    EXPECT_LE(event_id1, 24);
-    EXPECT_GT(event_count1, 0);
-  }
+  // One byte per event: 0x80 = message received, 0x40 = normal response sent
+  EXPECT_EQ(std::vector<uint8_t>(data.begin() + 7, data.end()), (std::vector<uint8_t>{0x80, 0x40, 0x80, 0x40, 0x80}));
 }
 
 TEST(EventLog, MessageCountTracking) {
@@ -146,9 +135,10 @@ TEST(EventLog, MessageCountTracking) {
 
   EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 5);
+  ASSERT_GE(data.size(), 7);
+  EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
-  uint16_t message_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t message_count = (static_cast<uint16_t>(data[5]) << 8) | data[6];
   EXPECT_GE(message_count, 11);  // 10 read requests + 1 event log request
 }
 
@@ -169,11 +159,14 @@ TEST(EventLog, EventLogAfterException) {
 
   EXPECT_EQ(log_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = log_resp.GetData();
-  ASSERT_GE(data.size(), 5);
+  ASSERT_GE(data.size(), 7);
+  EXPECT_EQ(data[0], data.size() - 1);  // Byte count
 
-  uint16_t event_count = (static_cast<uint16_t>(data[1]) << 8) | data[2];
-  uint16_t message_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t event_count = (static_cast<uint16_t>(data[3]) << 8) | data[4];
+  uint16_t message_count = (static_cast<uint16_t>(data[5]) << 8) | data[6];
 
-  EXPECT_GE(event_count, 1);
-  EXPECT_GE(message_count, 2);  // Bad request + event log request
+  EXPECT_EQ(event_count, 0);    // Only successful requests are counted
+  EXPECT_EQ(message_count, 2);  // Bad request + event log request
+  EXPECT_EQ(data[7], 0x80);     // Event log request received
+  EXPECT_EQ(data[8], 0x41);     // Exception response sent
 }

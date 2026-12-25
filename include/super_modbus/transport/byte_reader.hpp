@@ -18,8 +18,11 @@ class ByteReader {
 
   /**
    * @brief Read bytes from the transport layer
-   * @param buffer Buffer to store read bytes
-   * @param max_bytes Maximum number of bytes to read
+   *
+   * The library reads a frame in several small pieces. Bytes that do not fit in `buffer` must be returned by the next
+   * call, so message-oriented transports (UDP, radio, USB, ...) have to buffer the rest of a message.
+   *
+   * @param buffer Buffer to store read bytes; at most buffer.size() bytes are read
    * @return Number of bytes actually read (0 if no data available, -1 on error)
    */
   [[nodiscard]] virtual int Read(std::span<uint8_t> buffer) = 0;

@@ -36,7 +36,7 @@ TEST(FIFOQueue, SlaveReadFIFOQueue_ProperQueue) {
   uint16_t fifo_count = MakeInt16(data[3], data[2]);
 
   EXPECT_EQ(fifo_count, fifo_data.size());
-  EXPECT_EQ(byte_count, fifo_count * 2);
+  EXPECT_EQ(byte_count, 2 + fifo_count * 2);  // Includes the FIFO count itself
 
   // Verify data
   for (size_t i = 0; i < fifo_data.size(); ++i) {
@@ -65,7 +65,7 @@ TEST(FIFOQueue, SlaveReadFIFOQueue_EmptyQueue) {
   uint16_t byte_count = MakeInt16(data[1], data[0]);
   uint16_t fifo_count = MakeInt16(data[3], data[2]);
   EXPECT_EQ(fifo_count, 0);
-  EXPECT_EQ(byte_count, 0);  // fifo_count*2 for empty queue (RTU format)
+  EXPECT_EQ(byte_count, 2);  // Just the FIFO count
 }
 
 TEST(FIFOQueue, SlaveReadFIFOQueue_InvalidAddress) {

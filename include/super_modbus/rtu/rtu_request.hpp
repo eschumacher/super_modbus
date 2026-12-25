@@ -1,16 +1,12 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
-#include <span>
-#include <vector>
-#include "../common/address_span.hpp"
-#include "../common/function_code.hpp"
-#include "../common/wire_format_options.hpp"
+#include "../common/modbus_request.hpp"
 
 namespace supermb {
 
-class RtuRequest {
+/** @brief Request addressed by slave id (RTU and ASCII). */
+class RtuRequest : public ModbusRequest {
  public:
   struct Header {
     uint8_t slave_id;
@@ -18,35 +14,13 @@ class RtuRequest {
   };
 
   explicit RtuRequest(Header header, ByteOrder byte_order = ByteOrder::BigEndian)
-      : header_(header),
-        byte_order_(byte_order) {}
+      : ModbusRequest(header.function_code, byte_order),
+        slave_id_(header.slave_id) {}
 
-  [[nodiscard]] uint8_t GetSlaveId() const { return header_.slave_id; }
-  [[nodiscard]] FunctionCode GetFunctionCode() const { return header_.function_code; }
-  [[nodiscard]] const std::vector<uint8_t> &GetData() const { return data_; }
-  [[nodiscard]] std::optional<AddressSpan> GetAddressSpan() const;
-
-  bool SetAddressSpan(AddressSpan address_span);
-  bool SetWriteSingleRegisterData(uint16_t register_address, int16_t register_value);
-  bool SetWriteSingleCoilData(uint16_t coil_address, bool coil_value);
-  bool SetWriteMultipleRegistersData(uint16_t start_address, uint16_t count, std::span<const int16_t> values);
-  bool SetWriteMultipleCoilsData(uint16_t start_address, uint16_t count, std::span<const bool> values);
-  bool SetDiagnosticsData(uint16_t sub_function_code, std::span<const uint8_t> data);
-  bool SetMaskWriteRegisterData(uint16_t address, uint16_t and_mask, uint16_t or_mask);
-  bool SetReadWriteMultipleRegistersData(uint16_t read_start, uint16_t read_count, uint16_t write_start,
-                                         uint16_t write_count, std::span<const int16_t> write_values);
-  bool SetReadFIFOQueueData(uint16_t fifo_address);
-  bool SetReadFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, uint16_t>> file_records);
-  bool SetWriteFileRecordData(std::span<const std::tuple<uint16_t, uint16_t, std::vector<int16_t>>> file_records);
-  void SetRawData(const std::vector<uint8_t> &data) { data_ = data; }
-  void SetRawData(std::span<const uint8_t> data) { data_.assign(data.begin(), data.end()); }
-
-  [[nodiscard]] ByteOrder GetByteOrder() const noexcept { return byte_order_; }
+  [[nodiscard]] uint8_t GetSlaveId() const { return slave_id_; }
 
  private:
-  Header header_;
-  ByteOrder byte_order_;
-  std::vector<uint8_t> data_{};
+  uint8_t slave_id_;
 };
 
 }  // namespace supermb

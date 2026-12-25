@@ -626,7 +626,7 @@ TEST(RtuSlaveCoverage, ProcessWriteSingleRegister_InsufficientData) {
   request.SetRawData(data);
 
   RtuResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalFunction);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // Test ProcessWriteSingleCoil with insufficient data
@@ -640,7 +640,7 @@ TEST(RtuSlaveCoverage, ProcessWriteSingleCoil_InsufficientData) {
   request.SetRawData(data);
 
   RtuResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalFunction);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // Test ProcessDiagnostics with insufficient data
@@ -931,9 +931,9 @@ TEST(RtuSlaveCoverage, ProcessReadWriteMultipleRegisters_FloatRangeWriteAndRead)
   RtuResponse response = slave.Process(request);
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto resp_data = response.GetData();
-  ASSERT_GE(resp_data.size(), 8u);  // 8 bytes (2 floats); float path does not prepend byte_count
-  float r0 = supermb::DecodeFloat(&resp_data[0], supermb::ByteOrder::BigEndian, supermb::WordOrder::HighWordFirst);
-  float r1 = supermb::DecodeFloat(&resp_data[4], supermb::ByteOrder::BigEndian, supermb::WordOrder::HighWordFirst);
+  ASSERT_EQ(resp_data.size(), 9u);  // Byte count + 2 floats
+  float r0 = supermb::DecodeFloat(&resp_data[1], supermb::ByteOrder::BigEndian, supermb::WordOrder::HighWordFirst);
+  float r1 = supermb::DecodeFloat(&resp_data[5], supermb::ByteOrder::BigEndian, supermb::WordOrder::HighWordFirst);
   EXPECT_FLOAT_EQ(r0, 3.0f);
   EXPECT_FLOAT_EQ(r1, 4.0f);
 }

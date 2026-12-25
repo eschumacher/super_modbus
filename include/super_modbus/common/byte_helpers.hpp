@@ -2,7 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
-#include "wire_format_options.hpp"
+#include "byte_order.hpp"
 
 namespace supermb {
 

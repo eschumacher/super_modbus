@@ -1,34 +1,26 @@
 #pragma once
 
-#include "../common/exception_code.hpp"
-#include "../common/function_code.hpp"
 #include <cstdint>
-#include <vector>
+#include <span>
+#include "../common/modbus_response.hpp"
 
 namespace supermb {
 
-class RtuResponse {
+/** @brief Response addressed by slave id (RTU and ASCII). */
+class RtuResponse : public ModbusResponse {
  public:
   RtuResponse(uint8_t slave_id, FunctionCode function_code)
-      : slave_id_(slave_id),
-        function_code_(function_code) {}
+      : ModbusResponse(function_code),
+        slave_id_(slave_id) {}
+  /** @brief From a response PDU, which must not be empty. */
+  RtuResponse(uint8_t slave_id, std::span<const uint8_t> pdu)
+      : ModbusResponse(pdu),
+        slave_id_(slave_id) {}
 
   [[nodiscard]] uint8_t GetSlaveId() const noexcept { return slave_id_; }
 
-  [[nodiscard]] FunctionCode GetFunctionCode() const noexcept { return function_code_; }
-  [[nodiscard]] ExceptionCode GetExceptionCode() const noexcept { return exception_code_; }
-  [[nodiscard]] std::vector<uint8_t> GetData() const { return data_; }
-
-  void SetExceptionCode(const ExceptionCode &exception_code) noexcept { exception_code_ = exception_code; }
-
-  void SetData(const std::vector<uint8_t> &data) { data_ = data; };
-  void EmplaceBack(uint8_t data) { data_.emplace_back(data); }
-
  private:
-  const uint8_t slave_id_{};
-  const FunctionCode function_code_{};
-  ExceptionCode exception_code_{ExceptionCode::kInvalidExceptionCode};
-  std::vector<uint8_t> data_{};
+  uint8_t slave_id_;
 };
 
 }  // namespace supermb

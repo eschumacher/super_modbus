@@ -227,6 +227,7 @@ TEST(AsciiMasterCoverage, GetComEventCounter) {
   RtuResponse response(kSlaveId, FunctionCode::kGetComEventCounter);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
   response.EmplaceBack(0x00);
+  response.EmplaceBack(0x00);
   response.EmplaceBack(0x12);
   response.EmplaceBack(0x34);
   SetAsciiResponse(transport, response);
@@ -243,6 +244,8 @@ TEST(AsciiMasterCoverage, GetComEventLog) {
   MemoryTransport transport;
   RtuResponse response(kSlaveId, FunctionCode::kGetComEventLog);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x06 /* byte count */);
+  response.EmplaceBack(0x00);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x01);
@@ -253,6 +256,7 @@ TEST(AsciiMasterCoverage, GetComEventLog) {
   AsciiMaster master(transport);
   auto data = master.GetComEventLog(kSlaveId);
   ASSERT_TRUE(data.has_value());
+  EXPECT_EQ(data->size(), 6u);
 }
 
 TEST(AsciiMasterCoverage, ReportSlaveID) {
@@ -260,6 +264,7 @@ TEST(AsciiMasterCoverage, ReportSlaveID) {
   MemoryTransport transport;
   RtuResponse response(kSlaveId, FunctionCode::kReportSlaveID);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x03);
   response.EmplaceBack(0x01);
   response.EmplaceBack(0xFF);
   response.EmplaceBack(0x01);
@@ -268,6 +273,7 @@ TEST(AsciiMasterCoverage, ReportSlaveID) {
   AsciiMaster master(transport);
   auto data = master.ReportSlaveID(kSlaveId);
   ASSERT_TRUE(data.has_value());
+  EXPECT_EQ(*data, (std::vector<uint8_t>{0x01, 0xFF, 0x01}));
 }
 
 TEST(AsciiMasterCoverage, MaskWriteRegister) {
@@ -292,6 +298,7 @@ TEST(AsciiMasterCoverage, ReadWriteMultipleRegisters) {
   MemoryTransport transport;
   RtuResponse response(kSlaveId, FunctionCode::kReadWriteMultRegs);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x04);
   response.EmplaceBack(0x12);
   response.EmplaceBack(0x34);
   response.EmplaceBack(0x56);
@@ -333,13 +340,9 @@ TEST(AsciiMasterCoverage, ReadFileRecord) {
   MemoryTransport transport;
   RtuResponse response(kSlaveId, FunctionCode::kReadFileRecord);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(10);
-  response.EmplaceBack(0x06);
-  response.EmplaceBack(0x06);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
+  response.EmplaceBack(6);
+  response.EmplaceBack(0x05 /* record response length */);
+  response.EmplaceBack(0x06 /* reference type */);
   response.EmplaceBack(0x12);
   response.EmplaceBack(0x34);
   response.EmplaceBack(0x56);
@@ -352,6 +355,7 @@ TEST(AsciiMasterCoverage, ReadFileRecord) {
   auto result = master.ReadFileRecord(kSlaveId, recs);
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->size(), 1u);
+  EXPECT_EQ(result->at({1, 0}), (std::vector<int16_t>{0x1234, 0x5678}));
 }
 
 TEST(AsciiMasterCoverage, WriteFileRecord) {
@@ -359,6 +363,10 @@ TEST(AsciiMasterCoverage, WriteFileRecord) {
   MemoryTransport transport;
   RtuResponse response(kSlaveId, FunctionCode::kWriteFileRecord);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  // The response echoes the request: byte count, reference type, file, record, length, data
+  for (uint8_t byte : {0x0B, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x12, 0x34, 0x56, 0x78}) {
+    response.EmplaceBack(byte);
+  }
   SetAsciiResponse(transport, response);
 
   AsciiMaster master(transport);
@@ -906,13 +914,9 @@ TEST(AsciiMasterCoverage, ReadFileRecord_InvalidReferenceType) {
   MemoryTransport transport;
   RtuResponse response(1, FunctionCode::kReadFileRecord);
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(10);
-  response.EmplaceBack(0x05);
-  response.EmplaceBack(0x06);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
+  response.EmplaceBack(6);
+  response.EmplaceBack(0x05 /* record response length */);
+  response.EmplaceBack(0x07 /* invalid reference type */);
   response.EmplaceBack(0x12);
   response.EmplaceBack(0x34);
   response.EmplaceBack(0x56);

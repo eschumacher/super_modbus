@@ -7,6 +7,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 
 ## Features
 
+- **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
@@ -15,33 +16,70 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with a TCP `ByteTransport` (e.g. `TcpConnectionTransport`)
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
-- **Modern C++20**: Uses modern C++ features for type safety and performance
-- **Header-Only Components**: Many utilities are header-only for easy integration
+- **Modern C++20**: The blocking classes use modern C++ features for type safety and performance
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Comprehensive Test Suite**: 718+ tests covering all function codes and edge cases for RTU, TCP, and ASCII
+- **Comprehensive Test Suite**: 790+ tests covering all function codes and edge cases for RTU, TCP, and ASCII
 
 ## Architecture
 
-The library is designed with a clear separation of concerns:
+Everything that is Modbus lives in one portable core that performs no I/O. The blocking classes are a thin layer on top.
 
 ```
-┌─────────────────────────────────────┐
-│   Application Layer                  │
-│   (RtuMaster, RtuSlave, AsciiMaster,│
-│    AsciiSlave, TcpMaster, TcpSlave) │
-└──────────────┬──────────────────────┘
-               │
-┌──────────────▼──────────────────────┐
-│   Protocol Layer                    │
-│   (RtuFrame, AsciiFrame, TcpFrame)  │
-└──────────────┬──────────────────────┘
-               │
-┌──────────────▼──────────────────────┐
-│   Transport Layer (Abstract)        │
-│   (ByteReader, ByteWriter)          │
-└─────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────┐
+│ Blocking classes (C++20)                                  │
+│ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
+│ over your ByteTransport                                   │
+├───────────────────────────────────────────────────────────┤
+│ Portable core (C++11, header-only, supermb::core)         │
+│   ClientSession<Framing>   ServerSession<Framing>         │
+│   RtuFraming, AsciiFraming, MbapFraming (TCP, UDP)        │
+│   Requests, responses, and Server + your DataModel        │
+└───────────────────────────────────────────────────────────┘
 ```
+
+| Use | When |
+|---|---|
+| Blocking classes | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Core | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, or your own data storage |
+
+### Portable core
+
+`#include "super_modbus/core/core.hpp"`. It needs a C++11 compiler and `<stdint.h>`, `<stddef.h>` and `<string.h>`: no heap, exceptions, RTTI, threads or clock. You pass in the bytes you received, however they were split, and the current time; it tells you what to send.
+
+A server, with your application's data behind it:
+
+```cpp
+#include "super_modbus/core/core.hpp"
+using namespace supermb;
+using namespace supermb::core;
+
+class MyData final : public DataModel {
+ public:
+  ExceptionCode ReadHoldingRegisters(uint16_t address, MutableRegisterView out) override {
+    for (uint16_t i = 0; i < out.size(); ++i) {
+      out.Set(i, read_sensor(address + i));
+    }
+    return ExceptionCode::kNone;
+  }
+  // Handlers you do not override answer "illegal function"
+};
+
+MyData data;
+ServerSession<RtuFraming> server(data, 1);  // or AsciiFraming, MbapFraming
+
+void on_receive(const uint8_t *bytes, size_t size) {
+  uint8_t reply[RtuFraming::kMaxAduSize];
+  ByteView in(bytes, size);
+  while (size_t n = server.Process(in, reply)) {
+    uart_send(reply, n);
+  }
+}
+```
+
+On serial lines, also call `server.NotifyIdle(reply)` when nothing has arrived for a few milliseconds, so that a corrupted request cannot hold back the next one.
+
+A client is symmetric: build a request with `BuildReadRequest()` and friends, start it with `ClientSession::Begin()`, then call `Poll(received, now_ms)` until it stops returning `Status::kPending`. See `examples/example_core.cpp` for a complete program.
 
 ## Quick Start
 
@@ -65,6 +103,11 @@ if (registers.has_value()) {
 
 // Write a single register
 bool success = master.WriteSingleRegister(1, 0, 42);
+
+// Find out why something failed: timeout, device exception, malformed response, ...
+if (!success && master.GetLastStatus() == supermb::core::Status::kException) {
+    supermb::ExceptionCode code = master.GetLastException();
+}
 
 // Read coils
 auto coils = master.ReadCoils(1, 0, 8);
@@ -184,6 +227,8 @@ public:
 };
 ```
 
+The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `examples/udp_transport.hpp`.
+
 The `MemoryTransport` class is provided for testing purposes only.
 
 ### Wire format and 32-bit floats
@@ -230,7 +275,7 @@ All function codes are fully tested with comprehensive test coverage for RTU, TC
 ### Prerequisites
 
 - CMake 3.15 or higher
-- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+)
+- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+); C++11 is enough for the portable core
 - Make or Ninja
 
 ### Quick Build
@@ -272,7 +317,19 @@ make
 sudo make install
 ```
 
-Headers are installed to `include/super_modbus/`, the library to `lib/`. Use `find_package` or link against `super-modbus::super-modbus-lib` when using the installed package.
+Headers are installed to `include/super_modbus/`, the library to `lib/`.
+
+### Using it from your CMake project
+
+```cmake
+find_package(super-modbus REQUIRED)        # installed, or:
+add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
+
+target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++20
+target_link_libraries(app PRIVATE super-modbus::super-modbus-core)  # portable core only, C++11
+```
+
+Without CMake, the core needs nothing but `include/` on the include path.
 
 ### Running Tests
 
@@ -292,6 +349,7 @@ make
 ./example_master
 ./example_slave
 ./example_loopback
+./example_core                            # portable core, no transport
 ./testable_slave /dev/ttyUSB0 9600 1
 ./testable_tcp_slave 127.0.0.1 5502 1   # TCP slave (test with mbpoll -m tcp ...)
 ```
@@ -310,7 +368,7 @@ Note: TCP follows the same patterns as RTU; use `TcpMaster`/`TcpSlave` with a so
 
 ### Unit Tests
 
-The library includes a comprehensive test suite with 718+ tests covering:
+The library includes a comprehensive test suite with 790+ tests covering:
 - All function codes (FC 1-24) for RTU, TCP, and ASCII
 - Error handling and exception responses
 - Edge cases and boundary conditions

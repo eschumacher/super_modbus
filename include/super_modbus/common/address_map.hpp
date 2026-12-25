@@ -11,7 +11,7 @@ template <typename DataType>
 class AddressMap {
  public:
   void AddAddressSpan(AddressSpan span) {
-    for (uint16_t i = span.start_address; i < span.start_address + span.reg_count; ++i) {
+    for (int i = span.start_address; i < span.start_address + span.reg_count; ++i) {
       if (!data_.contains(i)) {
         data_[i] = DataType{};
       }
@@ -19,7 +19,7 @@ class AddressMap {
   }
 
   void RemoveAddressSpan(AddressSpan span) {
-    for (uint16_t i = span.start_address; i < span.start_address + span.reg_count; ++i) {
+    for (int i = span.start_address; i < span.start_address + span.reg_count; ++i) {
       data_.erase(i);
     }
   }

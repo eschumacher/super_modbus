@@ -412,8 +412,9 @@ TEST(MasterIntegration, ReportSlaveID) {
   ASSERT_TRUE(response.has_value());
   EXPECT_EQ(response->GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response->GetData();
-  EXPECT_GE(data.size(), 2);  // Slave ID + run indicator
-  EXPECT_EQ(data[0], kSlaveId);
+  ASSERT_EQ(data.size(), 3);  // Byte count + slave ID + run indicator
+  EXPECT_EQ(data[0], 2);
+  EXPECT_EQ(data[1], kSlaveId);
 }
 
 TEST(MasterIntegration, MaskWriteRegister) {
@@ -481,9 +482,10 @@ TEST(MasterIntegration, ReadWriteMultipleRegisters) {
   ASSERT_TRUE(rw_response.has_value());
   EXPECT_EQ(rw_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto read_data = rw_response->GetData();
-  ASSERT_EQ(read_data.size(), 4);
-  EXPECT_EQ(MakeInt16(read_data[1], read_data[0]), 100);
-  EXPECT_EQ(MakeInt16(read_data[3], read_data[2]), 200);
+  ASSERT_EQ(read_data.size(), 5);
+  EXPECT_EQ(read_data[0], 4);  // byte_count
+  EXPECT_EQ(MakeInt16(read_data[2], read_data[1]), 100);
+  EXPECT_EQ(MakeInt16(read_data[4], read_data[3]), 200);
 
   // Verify writes
   RtuRequest verify_req{{kSlaveId, FunctionCode::kReadHR}};
@@ -738,49 +740,8 @@ TEST(MasterIntegration, ReadFileRecord) {
   ASSERT_TRUE(read_response.has_value());
   EXPECT_EQ(read_response->GetExceptionCode(), ExceptionCode::kAcknowledge);
 
-  // Parse the response manually
-  auto data = read_response->GetData();
-  ASSERT_GE(data.size(), 1);
-  uint8_t response_length = data[0];
-  ASSERT_GE(data.size(), 1 + response_length);
-
-  std::unordered_map<std::pair<uint16_t, uint16_t>, std::vector<int16_t>> result;
-  size_t offset = 1;
-  size_t end_offset = 1 + response_length;
-
-  static constexpr size_t kFileRecordMinSize = 8;
-  while (offset < end_offset) {
-    if (offset + kFileRecordMinSize > end_offset) {
-      break;
-    }
-    uint8_t reference_type = data[offset];
-    if (reference_type != supermb::kFileRecordReferenceType) {
-      break;
-    }
-    uint8_t data_length = data[offset + 1];
-    static constexpr size_t kFileRecordHeaderSize = 6;
-    uint16_t file_number = MakeInt16(data[offset + 3], data[offset + 2]);
-    uint16_t record_number = MakeInt16(data[offset + 5], data[offset + 4]);
-    offset += kFileRecordHeaderSize;
-    uint16_t record_data_length = (data_length - 4) / 2;
-    std::vector<int16_t> record_data;
-    record_data.reserve(record_data_length);
-    for (uint16_t i = 0; i < record_data_length && offset + 1 < end_offset; ++i) {
-      int16_t value = MakeInt16(data[offset + 1], data[offset]);
-      record_data.push_back(value);
-      offset += 2;
-    }
-    result[{file_number, record_number}] = std::move(record_data);
-  }
-
-  ASSERT_EQ(result.size(), 1);
-  auto record_it = result.find({1, 0});
-  ASSERT_NE(record_it, result.end());
-  EXPECT_EQ(record_it->second.size(), 2);
-
-  // Verify values (accounting for byte order in response)
-  EXPECT_EQ(record_it->second[0], 0x1234);
-  EXPECT_EQ(record_it->second[1], 0x5678);
+  // Response length, then per record: length, reference type, data
+  EXPECT_EQ(read_response->GetData(), (std::vector<uint8_t>{0x06, 0x05, 0x06, 0x12, 0x34, 0x56, 0x78}));
 }
 
 TEST(MasterIntegration, WriteFileRecord) {
@@ -808,6 +769,7 @@ TEST(MasterIntegration, WriteFileRecord) {
   RtuSlave &slave = sim.GetSlave();
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadFileRecord}};
   std::vector<uint8_t> read_data;
+  read_data.push_back(0x07);                               // Byte count
   read_data.push_back(supermb::kFileRecordReferenceType);  // Reference type
   read_data.push_back(0x00);                               // File number high
   read_data.push_back(0x01);                               // File number low
@@ -820,7 +782,8 @@ TEST(MasterIntegration, WriteFileRecord) {
 
   EXPECT_EQ(read_resp.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = read_resp.GetData();
-  ASSERT_GE(data.size(), 11);  // response_length + reference_type + data_length + file/record + 2 registers
+  // Response length, then per record: length, reference type, data
+  EXPECT_EQ(data, (std::vector<uint8_t>{0x06, 0x05, 0x06, 0xAB, 0xCD, 0xEF, 0x01}));
 }
 
 TEST(MasterIntegration, CoilPacking) {

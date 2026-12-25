@@ -18,6 +18,8 @@
 
 #include "super_modbus/transport/byte_reader.hpp"
 #include "super_modbus/transport/byte_writer.hpp"
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -44,9 +46,15 @@ class UdpClientTransport : public ByteTransport {
 #ifdef __linux__
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd_ >= 0) {
-      peer_.sin_family = AF_INET;
-      peer_.sin_port = htons(port);
-      ::inet_pton(AF_INET, host.c_str(), &peer_.sin_addr);
+      struct sockaddr_in peer {};
+      peer.sin_family = AF_INET;
+      peer.sin_port = htons(port);
+      // Connecting restricts the socket to datagrams from this peer
+      if (::inet_pton(AF_INET, host.c_str(), &peer.sin_addr) != 1 ||
+          ::connect(fd_, reinterpret_cast<const struct sockaddr *>(&peer), sizeof(peer)) != 0) {
+        ::close(fd_);
+        fd_ = -1;
+      }
     }
 #endif
   }
@@ -65,9 +73,19 @@ class UdpClientTransport : public ByteTransport {
     if (fd_ < 0) {
       return -1;
     }
-    socklen_t len = sizeof(peer_);
-    ssize_t n = ::recvfrom(fd_, buffer.data(), buffer.size(), 0, reinterpret_cast<struct sockaddr *>(&peer_), &len);
-    return (n < 0) ? -1 : static_cast<int>(n);
+    // The library reads a frame in pieces, but recv() discards whatever part of a datagram does not fit
+    if (position_ == size_) {
+      const ssize_t n = ::recv(fd_, datagram_.data(), datagram_.size(), 0);
+      if (n < 0) {
+        return -1;
+      }
+      position_ = 0;
+      size_ = static_cast<size_t>(n);
+    }
+    const size_t count = std::min(buffer.size(), size_ - position_);
+    std::copy_n(datagram_.begin() + static_cast<std::ptrdiff_t>(position_), count, buffer.begin());
+    position_ += count;
+    return static_cast<int>(count);
 #else
     (void)buffer;
     return -1;
@@ -79,8 +97,8 @@ class UdpClientTransport : public ByteTransport {
     if (fd_ < 0) {
       return -1;
     }
-    ssize_t n =
-        ::sendto(fd_, data.data(), data.size(), 0, reinterpret_cast<const struct sockaddr *>(&peer_), sizeof(peer_));
+    position_ = size_ = 0;  // whatever is left of an earlier datagram does not answer this request
+    const ssize_t n = ::send(fd_, data.data(), data.size(), 0);
     return (n < 0) ? -1 : static_cast<int>(n);
 #else
     (void)data;
@@ -92,6 +110,7 @@ class UdpClientTransport : public ByteTransport {
 
   bool HasData() const override {
 #ifdef __linux__
+    if (position_ < size_) return true;
     if (fd_ < 0) return false;
     fd_set fds;
     FD_ZERO(&fds);
@@ -103,15 +122,13 @@ class UdpClientTransport : public ByteTransport {
 #endif
   }
 
-  size_t AvailableBytes() const override {
-    return HasData() ? 512U : 0U;  // UDP: typically one datagram
-  }
+  size_t AvailableBytes() const override { return size_ - position_; }
 
  private:
   int fd_{-1};
-#ifdef __linux__
-  struct sockaddr_in peer_ {};
-#endif
+  std::array<uint8_t, 512> datagram_{};
+  size_t position_{0};
+  size_t size_{0};
 };
 
 }  // namespace supermb

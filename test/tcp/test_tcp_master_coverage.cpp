@@ -1144,10 +1144,10 @@ TEST(TCPMasterCoverage, WriteSingleRegister_EdgeCases) {
 
   TcpResponse response{1, kUnitId, FunctionCode::kWriteSingleReg};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
+  response.EmplaceBack(0xFF);
+  response.EmplaceBack(0xFF);
+  response.EmplaceBack(0x7F);
+  response.EmplaceBack(0xFF);
 
   auto frame = TcpFrame::EncodeResponse(response);
   transport.SetReadData(frame);
@@ -1251,15 +1251,15 @@ TEST(TCPMasterCoverage, GetComEventLog_Success) {
 
   TcpResponse response{1, kUnitId, FunctionCode::kGetComEventLog};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(0x02);  // Status
+  response.EmplaceBack(0x08);  // Byte count
+  response.EmplaceBack(0x00);  // Status high
+  response.EmplaceBack(0x00);  // Status low
   response.EmplaceBack(0x00);  // Event count high
   response.EmplaceBack(0x05);  // Event count low
   response.EmplaceBack(0x00);  // Message count high
   response.EmplaceBack(0x0A);  // Message count low
-  response.EmplaceBack(0x00);  // Event ID high
-  response.EmplaceBack(0x01);  // Event ID low
-  response.EmplaceBack(0x00);  // Event count high
-  response.EmplaceBack(0x01);  // Event count low
+  response.EmplaceBack(0x40);  // Most recent event
+  response.EmplaceBack(0x80);  // Previous event
 
   auto frame = TcpFrame::EncodeResponse(response);
   transport.SetReadData(frame);
@@ -1267,7 +1267,7 @@ TEST(TCPMasterCoverage, GetComEventLog_Success) {
 
   auto result = master.GetComEventLog(kUnitId);
   ASSERT_TRUE(result.has_value());
-  EXPECT_GE(result->size(), 2);
+  EXPECT_EQ(result->size(), 8);
 }
 
 // Success path: ReportSlaveID
@@ -1278,7 +1278,7 @@ TEST(TCPMasterCoverage, ReportSlaveID_Success) {
 
   TcpResponse response{1, kUnitId, FunctionCode::kReportSlaveID};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(0x01);  // Slave ID byte count
+  response.EmplaceBack(0x02);  // Byte count
   response.EmplaceBack(0x42);  // Slave ID
   response.EmplaceBack(0x01);  // Run indicator
 
@@ -1288,7 +1288,7 @@ TEST(TCPMasterCoverage, ReportSlaveID_Success) {
 
   auto result = master.ReportSlaveID(kUnitId);
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ(result->size(), 3);
+  EXPECT_EQ(*result, (std::vector<uint8_t>{0x42, 0x01}));
 }
 
 // Success path: ReadFIFOQueue
@@ -1354,13 +1354,9 @@ TEST(TCPMasterCoverage, ReadFileRecord_Success) {
 
   TcpResponse response{1, kUnitId, FunctionCode::kReadFileRecord};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(10);    // Response length = 10 (ref+len+file+rec+2regs)
+  response.EmplaceBack(6);     // Response length
+  response.EmplaceBack(0x05);  // Record response length (reference type + 2*2)
   response.EmplaceBack(0x06);  // Reference type
-  response.EmplaceBack(0x08);  // Data length (4 + 2*2)
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);  // File 1
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);  // Record 0
   response.EmplaceBack(0x00);  // Register 0 high
   response.EmplaceBack(0x0A);  // Register 0 low (10)
   response.EmplaceBack(0x00);  // Register 1 high
@@ -1390,23 +1386,15 @@ TEST(TCPMasterCoverage, ReadFileRecord_MultipleRecords) {
 
   TcpResponse response{1, kUnitId, FunctionCode::kReadFileRecord};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(20);    // Response length = 20 (2 records * 10 bytes)
+  response.EmplaceBack(12);    // Response length (2 records * 6 bytes)
+  response.EmplaceBack(0x05);  // Record response length (reference type + 2*2)
   response.EmplaceBack(0x06);  // Reference type
-  response.EmplaceBack(0x08);  // Data length (4 + 2*2)
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);  // File 1
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);  // Record 0
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x0A);  // Data: 10
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x14);  // Data: 20
+  response.EmplaceBack(0x05);  // Record response length (reference type + 2*2)
   response.EmplaceBack(0x06);  // Reference type
-  response.EmplaceBack(0x08);  // Data length
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x02);  // File 2
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);  // Record 1
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x2A);  // Data: 42
   response.EmplaceBack(0x00);

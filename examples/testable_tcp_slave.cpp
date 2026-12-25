@@ -14,8 +14,6 @@
  */
 
 #include "tcp_transport.hpp"
-#include "super_modbus/common/function_code.hpp"
-#include "super_modbus/tcp/tcp_request.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
 #include <chrono>
 #include <csignal>
@@ -27,10 +25,8 @@
 #include <unistd.h>
 #endif
 
-using supermb::FunctionCode;
 using supermb::TcpConnectionTransport;
 using supermb::TcpListen;
-using supermb::TcpRequest;
 using supermb::TcpSlave;
 
 volatile bool g_running = true;
@@ -83,14 +79,8 @@ int main(int argc, const char *argv[]) {
   slave.SetFIFOQueue(0, fifo_data);
 
   // Initial register values for testing
-  {
-    TcpRequest::Header header{0, unit_id, FunctionCode::kWriteSingleReg};
-    TcpRequest req(header);
-    req.SetWriteSingleRegisterData(0, 0x1234);
-    slave.Process(req);
-    req.SetWriteSingleRegisterData(1, 0x5678);
-    slave.Process(req);
-  }
+  slave.SetHoldingRegister(0, 0x1234);
+  slave.SetHoldingRegister(1, 0x5678);
 
   std::cout << "Modbus TCP Slave\n";
   std::cout << "  Bind: " << bind_address << ":" << port << "\n";

@@ -29,7 +29,7 @@ TEST(RTUMaster, RequestEncoding) {
   request.SetAddressSpan({0, 5});
 
   // Send request (this will encode and write to transport)
-  auto response = master.SendRequest(request, 0);  // 0 timeout for test
+  auto response = master.SendRequest(request, 1);  // 1 ms: a timeout of 0 waits forever
   // Response will be empty since no data in transport, but encoding should work
 
   // Verify the frame was written correctly

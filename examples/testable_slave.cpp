@@ -109,15 +109,8 @@ int main(int argc, const char *argv[]) {
   // Initialize some register values for testing
   // In a real application, these would come from your hardware/application
   // For demonstration, we'll set some initial values
-  {
-    using supermb::FunctionCode;
-    using supermb::RtuRequest;
-    RtuRequest init_req{{slave_id, FunctionCode::kWriteSingleReg}};
-    init_req.SetWriteSingleRegisterData(0, 0x1234);
-    slave.Process(init_req);
-    init_req.SetWriteSingleRegisterData(1, 0x5678);
-    slave.Process(init_req);
-  }
+  slave.SetHoldingRegister(0, 0x1234);
+  slave.SetHoldingRegister(1, 0x5678);
 
   // Poll loop
   uint32_t request_count = 0;

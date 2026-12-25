@@ -1,11 +1,12 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>  // not <cstdint>: core/ must build without a C++ standard library
 
 namespace supermb {
 
 enum class ExceptionCode : uint8_t {
-  kInvalidExceptionCode = 0x00,
+  kNone = 0x00, /**< No exception: the request succeeded */
+  kInvalidExceptionCode = kNone,
   kIllegalFunction = 0x01,
   kIllegalDataAddress = 0x02,
   kIllegalDataValue = 0x03,

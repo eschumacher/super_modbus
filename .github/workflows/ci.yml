@@ -420,6 +420,39 @@ jobs:
         # Run memcheck target if available
         make memcheck-run_tests || true
 
+  # The portable core on bare-metal compilers, and the library as other projects consume it
+  portability:
+    name: Portability & Packaging
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential gcc-arm-none-eabi libstdc++-arm-none-eabi-newlib gcc-avr avr-libc
+
+    - name: Compile the core for Cortex-M0 and AVR
+      run: |
+        FLAGS="-std=c++11 -Os -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Iinclude -c test/core/portability_check.cpp"
+        arm-none-eabi-g++ -mcpu=cortex-m0 -mthumb -ffreestanding $FLAGS -o core_arm.o
+        avr-g++ -mmcu=atmega328p $FLAGS -o core_avr.o
+
+    - name: Consume with find_package
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+        cmake --build build -j$(nproc)
+        cmake --install build --prefix "$PWD/install"
+        cmake -S test/package -B build-package -DCMAKE_PREFIX_PATH="$PWD/install"
+        cmake --build build-package
+        ./build-package/use_lib && ./build-package/use_core
+
+    - name: Consume with add_subdirectory
+      run: |
+        cmake -S test/package -B build-subdirectory -DSUPER_MODBUS_SOURCE_DIR="$PWD"
+        cmake --build build-subdirectory -j$(nproc)
+        ./build-subdirectory/use_lib && ./build-subdirectory/use_core
+
   # Build examples to ensure they compile
   build-examples:
     name: Build Examples

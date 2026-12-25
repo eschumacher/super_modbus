@@ -287,8 +287,9 @@ TEST(RtuMasterCoverage, ReadFileRecord_ZeroResponseLength) {
   std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> records;
   records.emplace_back(1, 0, 10);
   auto result = master.ReadFileRecord(kSlaveId, records);
-  ASSERT_TRUE(result.has_value());
-  EXPECT_EQ(result->size(), 0);
+  // The requested record is missing
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(master.GetLastStatus(), supermb::core::Status::kMalformedResponse);
 }
 
 // Test ReadFileRecord with insufficient data for response_length
@@ -1311,7 +1312,8 @@ TEST(RtuMasterCoverage, GetComEventCounter_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kGetComEventCounter};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(0x00);  // Status
+  response.EmplaceBack(0x00);  // Status high byte
+  response.EmplaceBack(0x00);  // Status low byte
   response.EmplaceBack(0x00);  // Event count high byte (big-endian)
   response.EmplaceBack(0x05);  // Event count low byte (value = 5)
 
@@ -1332,6 +1334,8 @@ TEST(RtuMasterCoverage, GetComEventLog_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kGetComEventLog};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x06 /* byte count */);
+  response.EmplaceBack(0x00);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x05);
@@ -1344,7 +1348,7 @@ TEST(RtuMasterCoverage, GetComEventLog_Success) {
 
   auto result = master.GetComEventLog(kSlaveId);
   ASSERT_TRUE(result.has_value());
-  EXPECT_GE(result->size(), 5);
+  EXPECT_EQ(result->size(), 6);
 }
 
 TEST(RtuMasterCoverage, ReportSlaveID_Success) {
@@ -1354,6 +1358,7 @@ TEST(RtuMasterCoverage, ReportSlaveID_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kReportSlaveID};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x02);  // Byte count
   response.EmplaceBack(0x01);
   response.EmplaceBack(0xFF);
 
@@ -1373,6 +1378,7 @@ TEST(RtuMasterCoverage, ReadWriteMultipleRegisters_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kReadWriteMultRegs};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  response.EmplaceBack(0x04);  // Byte count
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x64);
   response.EmplaceBack(0x00);
@@ -1398,7 +1404,7 @@ TEST(RtuMasterCoverage, ReadFIFOQueue_Success) {
   RtuResponse response{kSlaveId, FunctionCode::kReadFIFOQueue};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
   response.EmplaceBack(0x00);  // Byte count high
-  response.EmplaceBack(0x06);  // Byte count low (4 + 2*1 = 6 for 1 entry)
+  response.EmplaceBack(0x04);  // Byte count low (FIFO count + 1 entry)
   response.EmplaceBack(0x00);  // FIFO count high
   response.EmplaceBack(0x01);  // FIFO count low
   response.EmplaceBack(0x12);
@@ -1421,13 +1427,9 @@ TEST(RtuMasterCoverage, ReadFileRecord_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kReadFileRecord};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(8);     // Response length
+  response.EmplaceBack(4);     // Response length
+  response.EmplaceBack(0x03);  // Record response length (reference type + 2)
   response.EmplaceBack(0x06);  // Reference type
-  response.EmplaceBack(0x06);  // Data length (4 + 2)
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
   response.EmplaceBack(0x12);
   response.EmplaceBack(0x34);
 
@@ -1453,21 +1455,13 @@ TEST(RtuMasterCoverage, ReadFileRecord_MultipleRecords) {
 
   RtuResponse response{kSlaveId, FunctionCode::kReadFileRecord};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
-  response.EmplaceBack(16);  // Response length (2 records * 8 bytes)
+  response.EmplaceBack(8);  // Response length (2 records * 4 bytes)
+  response.EmplaceBack(0x03);
   response.EmplaceBack(0x06);
-  response.EmplaceBack(0x06);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x00);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0x64);
+  response.EmplaceBack(0x03);
   response.EmplaceBack(0x06);
-  response.EmplaceBack(0x06);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x02);
-  response.EmplaceBack(0x00);
-  response.EmplaceBack(0x01);
   response.EmplaceBack(0x00);
   response.EmplaceBack(0xC8);
 
@@ -1494,6 +1488,10 @@ TEST(RtuMasterCoverage, WriteFileRecord_Success) {
 
   RtuResponse response{kSlaveId, FunctionCode::kWriteFileRecord};
   response.SetExceptionCode(ExceptionCode::kAcknowledge);
+  // The response echoes the request: byte count, reference type, file, record, length, data
+  for (uint8_t byte : {0x0B, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x64, 0x00, 0xC8}) {
+    response.EmplaceBack(byte);
+  }
 
   auto frame = RtuFrame::EncodeResponse(response);
   transport.SetReadData(frame);

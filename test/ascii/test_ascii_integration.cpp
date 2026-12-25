@@ -1,6 +1,7 @@
 #include "super_modbus/ascii/ascii_frame.hpp"
 #include "super_modbus/ascii/ascii_master.hpp"
 #include "super_modbus/ascii/ascii_slave.hpp"
+#include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/common/address_span.hpp"
 #include "super_modbus/common/exception_code.hpp"
 #include "super_modbus/common/function_code.hpp"

@@ -158,10 +158,8 @@ TEST(ErrorHandling, ZeroCount) {
   request.SetAddressSpan({0, 0});
   RtuResponse response = slave.Process(request);
 
-  // Should still work but return only byte_count (which will be 0)
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
-  // Zero count means byte_count = 0, so data size is 1 (just the byte_count byte)
-  EXPECT_EQ(response.GetData().size(), 1);
+  // The specification requires a quantity of 1 to 125
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 TEST(ErrorHandling, MaximumCount) {

@@ -142,15 +142,8 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   std::cout << "\n";
 
   // Initialize some test values
-  {
-    using supermb::FunctionCode;
-    using supermb::RtuRequest;
-    RtuRequest init_req{{slave_id, FunctionCode::kWriteSingleReg}};
-    init_req.SetWriteSingleRegisterData(0, 0x1234);
-    slave.Process(init_req);
-    init_req.SetWriteSingleRegisterData(1, 0x5678);
-    slave.Process(init_req);
-  }
+  slave.SetHoldingRegister(0, 0x1234);
+  slave.SetHoldingRegister(1, 0x5678);
 
   // Poll loop
   uint32_t request_count = 0;

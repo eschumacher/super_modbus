@@ -225,8 +225,9 @@ TEST(TCPSlave, ProcessReportSlaveID) {
   TcpResponse response = slave.Process(request);
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
-  EXPECT_GE(response.GetData().size(), 2);  // Slave ID + run indicator
-  EXPECT_EQ(response.GetData()[0], kUnitId);
+  ASSERT_EQ(response.GetData().size(), 3);  // Byte count + slave ID + run indicator
+  EXPECT_EQ(response.GetData()[0], 2);
+  EXPECT_EQ(response.GetData()[1], kUnitId);
 }
 
 TEST(TCPSlave, ProcessIllegalFunction) {

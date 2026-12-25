@@ -52,8 +52,9 @@ TEST(RemainingFunctionCodes, GetComEventCounter) {
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response.GetData();
-  ASSERT_EQ(data.size(), 3);  // Status (1) + Event count (2)
-  EXPECT_EQ(data[0], 0x00);   // Status should be 0x00 (no error)
+  ASSERT_EQ(data.size(), 4);  // Status (2) + Event count (2)
+  EXPECT_EQ(data[0], 0x00);   // Status should be 0x0000 (not busy)
+  EXPECT_EQ(data[1], 0x00);
 }
 
 TEST(RemainingFunctionCodes, GetComEventLog) {
@@ -75,20 +76,15 @@ TEST(RemainingFunctionCodes, GetComEventLog) {
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response.GetData();
-  ASSERT_GE(data.size(), 5);  // Status (1) + Event count (2) + Message count (2)
+  ASSERT_GE(data.size(), 7);  // Byte count (1) + status (2) + event count (2) + message count (2)
 
   // Verify structure
-  EXPECT_EQ(data[0], 0x00);  // Status should be 0x00 (no error)
-  uint16_t event_count = (static_cast<uint16_t>(data[2]) << 8) | data[1];
-  uint16_t message_count = (static_cast<uint16_t>(data[4]) << 8) | data[3];
-  EXPECT_GT(event_count, 0);
-  EXPECT_GT(message_count, 0);
-
-  // Should have event log entries (each entry is 4 bytes: event_id(2) + event_count(2))
-  if (data.size() > 5) {
-    size_t entry_count = (data.size() - 5) / 4;
-    EXPECT_GT(entry_count, 0);
-  }
+  EXPECT_EQ(data[0], data.size() - 1);
+  EXPECT_EQ(data[1], 0x00);  // Status should be 0x0000 (not busy)
+  EXPECT_EQ(data[2], 0x00);
+  EXPECT_EQ(MakeInt16(data[4], data[3]), 1);  // Only the exception status read succeeded
+  EXPECT_EQ(MakeInt16(data[6], data[5]), 3);  // All three requests, including this one
+  EXPECT_GT(data.size(), 7);                  // One byte per event
 }
 
 TEST(RemainingFunctionCodes, ReportSlaveID) {
@@ -100,9 +96,10 @@ TEST(RemainingFunctionCodes, ReportSlaveID) {
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response.GetData();
-  ASSERT_GE(data.size(), 2);  // Slave ID + Run indicator
-  EXPECT_EQ(data[0], kSlaveId);
-  EXPECT_EQ(data[1], 0xFF);  // Run indicator
+  ASSERT_EQ(data.size(), 3);  // Byte count + Slave ID + Run indicator
+  EXPECT_EQ(data[0], 2);
+  EXPECT_EQ(data[1], kSlaveId);
+  EXPECT_EQ(data[2], 0xFF);  // Run indicator
 }
 
 TEST(RemainingFunctionCodes, MaskWriteRegister) {
@@ -147,8 +144,8 @@ TEST(RemainingFunctionCodes, ReadWriteMultipleRegisters) {
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response.GetData();
-  ASSERT_EQ(data.size(), 4);  // 2 registers * 2 bytes
-  // Should return the read values (100, 200)
+  // Byte count, then the read values (100, 200)
+  EXPECT_EQ(data, (std::vector<uint8_t>{0x04, 0x00, 0x64, 0x00, 0xC8}));
 }
 
 TEST(RemainingFunctionCodes, ReadFIFOQueue) {
@@ -173,7 +170,7 @@ TEST(RemainingFunctionCodes, ReadFIFOQueue) {
   uint16_t byte_count = MakeInt16(data[1], data[0]);
   uint16_t fifo_count = MakeInt16(data[3], data[2]);
   EXPECT_EQ(fifo_count, fifo_data.size());
-  EXPECT_EQ(byte_count, fifo_count * 2);
+  EXPECT_EQ(byte_count, 2 + fifo_count * 2);  // Includes the FIFO count itself
 }
 
 TEST(RemainingFunctionCodes, ReadFileRecord) {
@@ -204,7 +201,8 @@ TEST(RemainingFunctionCodes, ReadFileRecord) {
   // Now read the file record
   RtuRequest read_req{{kSlaveId, FunctionCode::kReadFileRecord}};
   std::vector<uint8_t> read_data;
-  read_data.push_back(0x06);  // Byte count (6 bytes for one record request)
+  read_data.push_back(0x07);  // Byte count (7 bytes for one record request)
+  read_data.push_back(0x06);  // Reference type
   read_data.push_back(0x00);  // File number high
   read_data.push_back(0x01);  // File number low (file 1)
   read_data.push_back(0x00);  // Record number high
@@ -216,11 +214,8 @@ TEST(RemainingFunctionCodes, ReadFileRecord) {
 
   EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kAcknowledge);
   auto data = response.GetData();
-  ASSERT_GE(data.size(), 1);
-  uint8_t response_length = data[0];
-  ASSERT_GE(data.size(), 1 + response_length);
-  // Should contain: reference_type(1) + data_length(1) + file(2) + record(2) + data(4)
-  EXPECT_GE(response_length, 10);
+  // Response length, then per record: length, reference type, data
+  EXPECT_EQ(data, (std::vector<uint8_t>{0x06, 0x05, 0x06, 0x12, 0x34, 0x56, 0x78}));
 }
 
 TEST(RemainingFunctionCodes, WriteFileRecord) {

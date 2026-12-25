@@ -718,7 +718,7 @@ TEST(TCPSlaveCoverage, ProcessWriteSingleRegister_InsufficientData) {
   request.SetRawData(data);
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalFunction);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // Test ProcessWriteSingleCoil with insufficient data
@@ -732,7 +732,7 @@ TEST(TCPSlaveCoverage, ProcessWriteSingleCoil_InsufficientData) {
   request.SetRawData(data);
 
   TcpResponse response = slave.Process(request);
-  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalFunction);
+  EXPECT_EQ(response.GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // Test ProcessDiagnostics with insufficient data
@@ -828,7 +828,8 @@ TEST(TCPSlaveCoverage, ProcessReadRegisters_GetAddressSpanReturnsNull) {
   TcpRequest request{{1, kUnitId, FunctionCode::kReadHR}};
   request.SetRawData({0x00, 0x01});  // Only 2 bytes; GetAddressSpan() requires 4
 
-  EXPECT_DEATH(slave.Process(request), ".*");
+  // Malformed input from the wire must be rejected, never crash
+  EXPECT_EQ(slave.Process(request).GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // ProcessReadCoils with one address out of bounds (break path in loop)
@@ -867,7 +868,8 @@ TEST(TCPSlaveCoverage, ProcessReadCoils_GetAddressSpanReturnsNull) {
   TcpRequest request{{1, kUnitId, FunctionCode::kReadCoils}};
   request.SetRawData({0x00, 0x01});  // Only 2 bytes; GetAddressSpan() requires 4
 
-  EXPECT_DEATH(slave.Process(request), ".*");
+  // Malformed input from the wire must be rejected, never crash
+  EXPECT_EQ(slave.Process(request).GetExceptionCode(), ExceptionCode::kIllegalDataValue);
 }
 
 // Test ProcessWriteSingleRegister when address not in map

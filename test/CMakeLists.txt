@@ -41,8 +41,23 @@ add_executable(run_tests
     common/test_byte_helpers.cpp
     common/test_common_utilities.cpp
     common/test_crc16.cpp
+    core/test_core_framing.cpp
+    core/test_core_server.cpp
+    core/test_core_client.cpp
+    transport/test_facade_io.cpp
     transport/test_memory_transport.cpp
 )
+target_include_directories(run_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)
+
+# Fails to build if the core stops being usable on small targets: C++11, no exceptions, no RTTI, no warnings
+add_library(core_portability_check OBJECT core/portability_check.cpp)
+target_link_libraries(core_portability_check PRIVATE ${PROJECT_NAME}-core)
+set_target_properties(core_portability_check PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+if (NOT MSVC)
+    target_compile_options(core_portability_check PRIVATE
+        -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
+    )
+endif()
 
 target_link_libraries(run_tests PRIVATE
   gtest_main

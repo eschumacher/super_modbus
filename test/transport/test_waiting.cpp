@@ -117,6 +117,36 @@ TYPED_TEST(Waiting, MasterWaitsInTheTransportUntilItsTimeout) {
   }
 }
 
+TYPED_TEST(Waiting, AResponseThatIsAlreadyThereCountsWhenTheTimeIsUp) {
+  // The time runs out while the request is being written: on a loaded machine, or on a slow serial line whose
+  // Flush() waits until the last bit is out. What has arrived by then is still the answer.
+  const Bytes response{0x03, 0x04, 0x12, 0x34, 0x56, 0x78};
+  size_t cut = 1;  // the transport delivers the first 1/cut of the response
+  this->master.SetTimeout(5);
+  this->transport.on_write = [&](const Bytes &request) {
+    const auto message = TypeParam::Unframe(request, core::Direction::kRequest);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    Bytes frame = TypeParam::Frame(message.unit_id, message.transaction_id, response);
+    frame.resize(frame.size() / cut);
+    this->transport.Receive(frame);
+  };
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 2), (std::vector<uint16_t>{0x1234, 0x5678}));
+  // There was no time left to wait with: the response was taken as it lay there
+  ASSERT_FALSE(this->transport.waits.empty());
+  for (const uint32_t wait : this->transport.waits) {
+    EXPECT_EQ(wait, 0U);
+  }
+
+  // Half a response is not one, and the rest is not waited for either
+  cut = 2;
+  this->transport.waits.clear();
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 2).status(), Status::kTimeout);
+  ASSERT_FALSE(this->transport.waits.empty());
+  for (const uint32_t wait : this->transport.waits) {
+    EXPECT_EQ(wait, 0U);
+  }
+}
+
 TYPED_TEST(Waiting, MasterWithoutATimeoutWaitsForAsLongAsItTakes) {
   this->master.SetTimeout(0);
   EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1).status(),

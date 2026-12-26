@@ -4,8 +4,6 @@
 #include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
-#include <limits>
-#include <thread>
 #include <map>
 #include <string>
 #include <tuple>
@@ -318,36 +316,6 @@ TYPED_TEST(Master, TimesOutWithoutAResponse) {
     master.SetTimeout(5);
     EXPECT_EQ(operation.call(master).status(), Status::kTimeout);
     EXPECT_EQ(transport.written.size(), 1U);
-  }
-}
-
-TYPED_TEST(Master, AResponseThatIsAlreadyThereCountsWhenTheTimeIsUp) {
-  // The time runs out while the request is being written: on a loaded machine, or on a slow serial line whose
-  // Flush() waits until the last bit is out. What has arrived by then is still the answer.
-  class SlowToWrite final : public ScriptedTransport {
-   public:
-    int Write(core::ByteView data) override {
-      std::this_thread::sleep_for(std::chrono::milliseconds(30));
-      return ScriptedTransport::Write(data);
-    }
-  };
-  for (const size_t chunk : {std::numeric_limits<size_t>::max(), size_t{1}}) {
-    SlowToWrite transport;
-    transport.chunk = chunk;  // all at once, and a byte at a time
-    typename TypeParam::Master master(transport);
-    master.SetTimeout(5);
-    transport.replies.push_back(TypeParam::Frame(kUnit, 1, {0x03, 0x04, 0x12, 0x34, 0x56, 0x78}));
-    const auto registers = master.ReadHoldingRegisters(kUnit, 0, 2);
-    ASSERT_TRUE(registers) << static_cast<int>(registers.status());
-    EXPECT_EQ(*registers, (std::vector<uint16_t>{0x1234, 0x5678}));
-
-    // Half a response is not one, and is not waited for either
-    Bytes half = TypeParam::Frame(kUnit, 2, {0x03, 0x04, 0x12, 0x34, 0x56, 0x78});
-    half.resize(half.size() / 2);
-    transport.replies.push_back(half);
-    const auto start = std::chrono::steady_clock::now();
-    EXPECT_EQ(master.ReadHoldingRegisters(kUnit, 0, 2).status(), Status::kTimeout);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(30 + 25));
   }
 }
 

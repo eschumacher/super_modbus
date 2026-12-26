@@ -4,7 +4,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
-## [0.3.0] - not yet released
+## [0.3.0] - 2026-12-26
 
 ### Added
 
@@ -123,6 +123,11 @@ change the API; the "Changed" and "Removed" sections say how.
 - **Breaking:** a request with function code 43 and MEI type 14 no longer reaches `DataModel::HandleCustom()`: the
   server answers it from `ReadDeviceIdObject()`. Other MEI types still do.
 - The example slaves no longer sleep between requests.
+- The git hooks format and check only with the clang-format version the repository is formatted with
+  (`.clang-format-version`, which CI installs too), and say so when yours is another one: other versions format
+  some code differently, and the hooks then complained about, or changed, files that were fine. The pre-push hook
+  checks the commits the remote does not have yet, where it checked every file when a tag was pushed.
+  `scripts/setup-git-hooks.sh` points git at `.githooks` instead of linking the hooks, which made copies on Windows.
 - CI: the spell check and the latency limit could not fail, because both steps piped their output into `tee`
   and reported its result. Both now fail when they should.
 - The blocking examples use the transports of `super-modbus-transports` and build on macOS and Windows too.
@@ -149,7 +154,9 @@ change the API; the "Changed" and "Removed" sections say how.
   is waiting in the transport, without waiting for more, before it says how the request ended. Found when a test
   with a 5 ms timeout failed once under Valgrind.
 
-## [0.2.0] - 2026-12-25
+## 0.2.0 - 2026-12-25
+
+Never tagged.
 
 ### Added
 
@@ -207,5 +214,4 @@ change the API; the "Changed" and "Removed" sections say how.
 
 The first version. Never tagged.
 
-[0.3.0]: https://github.com/eschumacher/super_modbus/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.2.0
+[0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

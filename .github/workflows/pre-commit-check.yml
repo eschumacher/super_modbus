@@ -15,8 +15,8 @@ jobs:
 
     - name: Install clang-format
       run: |
-        # Pinned, because clang-format versions format the same code differently (same version as ci.yml)
-        pipx install clang-format==21.1.8
+        # Pinned in .clang-format-version, because clang-format versions format the same code differently
+        pipx install "clang-format==$(cat .clang-format-version)"
         clang-format --version
 
     - name: Check code formatting

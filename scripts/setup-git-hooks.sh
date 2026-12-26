@@ -1,44 +1,38 @@
 #!/bin/bash
-# Setup script to install git hooks
+# Makes git use the hooks in .githooks, for this clone
 
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-HOOKS_DIR="$REPO_ROOT/.githooks"
-GIT_HOOKS_DIR="$REPO_ROOT/.git/hooks"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
 
 echo "Setting up git hooks..."
 
-# Create .git/hooks directory if it doesn't exist
-mkdir -p "$GIT_HOOKS_DIR"
+for hook in pre-commit pre-push; do
+  if [ ! -f ".githooks/$hook" ]; then
+    echo "✗ $hook hook not found"
+    exit 1
+  fi
+  chmod +x ".githooks/$hook"
+done
 
-# Install pre-commit hook
-if [ -f "$HOOKS_DIR/pre-commit" ]; then
-  chmod +x "$HOOKS_DIR/pre-commit"
-  ln -sf "$HOOKS_DIR/pre-commit" "$GIT_HOOKS_DIR/pre-commit"
-  echo "✓ Installed pre-commit hook"
-else
-  echo "✗ pre-commit hook not found"
-  exit 1
-fi
+# Git runs the hooks from the repository itself, so they stay current when .githooks changes. (Links from .git/hooks
+# become copies on Windows, and went stale.)
+git config core.hooksPath .githooks
+echo "✓ git now runs the hooks in .githooks (core.hooksPath)"
 
-# Install pre-push hook
-if [ -f "$HOOKS_DIR/pre-push" ]; then
-  chmod +x "$HOOKS_DIR/pre-push"
-  ln -sf "$HOOKS_DIR/pre-push" "$GIT_HOOKS_DIR/pre-push"
-  echo "✓ Installed pre-push hook"
-else
-  echo "✗ pre-push hook not found"
-  exit 1
-fi
-
-echo ""
-echo "Git hooks installed successfully!"
 echo ""
 echo "The hooks will now:"
-echo "  - Check formatting before each commit (pre-commit)"
+echo "  - Format staged C++ files before each commit (pre-commit)"
 echo "  - Check formatting before each push (pre-push)"
+echo ""
+echo "They only do so with clang-format $(cat .clang-format-version), the version the repository is formatted with."
+if command -v clang-format >/dev/null 2>&1; then
+  echo "Yours: $(clang-format --version) ($(command -v clang-format))"
+else
+  echo "Yours: none found"
+fi
+echo "To get it: pipx install clang-format==$(cat .clang-format-version)"
 echo ""
 echo "To bypass hooks (not recommended):"
 echo "  git commit --no-verify"

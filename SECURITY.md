@@ -45,6 +45,8 @@ device's controls. What the library gives you to narrow it down:
 - `TcpServer::Listen()` takes the address to listen on: `127.0.0.1` or one interface, where `0.0.0.0` is not
   needed.
 - `TcpServer::SetAccept()` asks a function of yours, with the client's address, whether it may connect.
+- `TcpServer::SetOnRequest()` asks a function of yours about every request, with the client that sent it: that is
+  where to let some clients read and only others write.
 - Registers and coils that are not added to a slave do not exist for clients, and a `core::DataModel` of your own
   decides request by request.
 

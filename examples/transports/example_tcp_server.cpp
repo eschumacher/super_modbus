@@ -5,11 +5,13 @@
  *   ./example_tcp_server [port] [trace]       (default port 5502; "trace" prints every frame)
  *
  * One thread, no sleeps: Poll() waits in the operating system for all clients at once, answers what comes in and
- * returns, and between two calls the program updates its own values. Try it with
+ * returns, and between two calls the program updates its own values. It waits without a time limit; Ctrl+C wakes
+ * it. Try it with
  *
  *   mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
  *
  * The same server on the core alone, with its own poll() loop, is examples/core/example_core_tcp_server.cpp.
+ * Several devices behind one port, and who is asking: example_tcp_units.cpp.
  */
 
 #include <csignal>
@@ -22,9 +24,13 @@
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
+supermb::TcpServer *g_server = nullptr;
 
 void OnSignal(int /*signal*/) {
   g_stop = 1;
+  if (g_server != nullptr) {
+    (void)g_server->Wake();  // the server waits without a time limit: this ends the wait
+  }
 }
 
 }  // namespace
@@ -32,8 +38,6 @@ void OnSignal(int /*signal*/) {
 int main(int argc, const char *argv[]) {
   const auto port = static_cast<uint16_t>(argc > 1 ? std::atoi(argv[1]) : 5502);
   const bool trace = argc > 2 && std::strcmp(argv[2], "trace") == 0;
-  (void)std::signal(SIGINT, OnSignal);
-  (void)std::signal(SIGTERM, OnSignal);
 
   // What the server publishes: holding registers and coils that clients may write, and values of its own
   supermb::TcpSlave slave(1);
@@ -54,13 +58,17 @@ int main(int argc, const char *argv[]) {
     (void)std::fprintf(stderr, "Cannot listen on port %u\n", static_cast<unsigned>(port));
     return 1;
   }
+  g_server = &server;
+  (void)std::signal(SIGINT, OnSignal);
+  (void)std::signal(SIGTERM, OnSignal);
   (void)std::printf("Modbus TCP server on port %u. Ctrl+C to stop.\n", static_cast<unsigned>(server.Port()));
   (void)std::fflush(stdout);
 
   uint32_t served = 0;
   while (g_stop == 0) {
-    // Returns as soon as something was served, and after 100 ms at the latest so that Ctrl+C is noticed
-    const int requests = server.Poll(100);
+    // Returns as soon as something was served, and when the signal handler wakes it. A program with work of its
+    // own to do at intervals gives the interval instead: Poll(100).
+    const int requests = server.Poll(supermb::kWaitForever);
     if (requests > 0) {
       served += static_cast<uint32_t>(requests);
     }
@@ -69,6 +77,7 @@ int main(int argc, const char *argv[]) {
     (void)slave.SetInputRegister(1, static_cast<uint16_t>(server.Clients()));
   }
 
+  g_server = nullptr;
   const supermb::core::ServerCounters counters = server.Counters();
   const supermb::TcpServerStats &stats = server.Stats();
   (void)std::printf("\n%u requests (%u exceptions, %u bad frames) from %u clients\n",

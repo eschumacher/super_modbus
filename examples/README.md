@@ -14,7 +14,7 @@ And by hardware, as projects of their own:
 
 | Directory | What it is | Layer |
 |---|---|---|
-| [`examples/platforms/cortex-m/`](platforms/cortex-m/) | Firmware for a Cortex-M without an operating system: an RTU server in 6.5 kB of flash and 720 bytes of RAM. Runs in QEMU. | core |
+| [`examples/platforms/cortex-m/`](platforms/cortex-m/) | Firmware for a Cortex-M without an operating system: an RTU server in 6.8 kB of flash and 744 bytes of RAM. Runs in QEMU. | core |
 | [`examples/platforms/esp32/`](platforms/esp32/) | An ESP-IDF project: a Modbus TCP server over Wi-Fi and an RTU server on the USB port. Runs in Espressif's QEMU. | everything |
 
 ## Where to start
@@ -28,6 +28,7 @@ And by hardware, as projects of their own:
 | Threads and your own way to send and receive bytes | `blocking/example_master_slave_loopback.cpp`, and [Transports](#transports) below | masters and slaves |
 | An OS and a device to talk to | `transports/example_master.cpp` | everything |
 | An OS and data to publish to many TCP clients | `transports/example_tcp_server.cpp` | everything |
+| Several devices to publish behind one address, or the need to know which client asks | `transports/example_tcp_units.cpp` | everything |
 | An OS and data to publish to one client, or on a serial line | `transports/example_slave.cpp` | everything |
 | Devices on a serial line that TCP clients should reach | `transports/example_gateway.cpp` | core and transports |
 | No hardware at all | `core/example_core.cpp`, `blocking/example_master_slave_loopback.cpp` | |
@@ -89,11 +90,21 @@ These use the library's own `TcpTransport`, `SerialTransport` and `TcpServer`, a
 
 ### `example_tcp_server.cpp`
 
-A Modbus TCP server for many clients at once on `TcpServer`: one thread, no sockets code, and the application's own values updated between two calls of `Poll()`. `trace` as second argument prints every frame.
+A Modbus TCP server for many clients at once on `TcpServer`: one thread, no sockets code, and the application's own values updated between two calls of `Poll()`. It waits without a time limit, and Ctrl+C wakes it. `trace` as second argument prints every frame.
 
 ```bash
 ./build/example_tcp_server 5502
 mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
+```
+
+### `example_tcp_units.cpp`
+
+Two devices behind one port, as units 1 and 2, each with registers of its own. Every request is printed with the client that sent it; only clients on the same machine may write, and a unit that is not there is answered with exception 0x0A. The server waits without a time limit and is stopped by `Wake()`. Without arguments it shows itself at work with a client of its own.
+
+```bash
+./build/example_tcp_units                 # shows itself
+./build/example_tcp_units 5502            # a server until Ctrl+C
+mbpoll -m tcp -a 2 -0 -r 0 -c 2 -1 -p 5502 127.0.0.1
 ```
 
 ### `example_gateway.cpp`
@@ -167,4 +178,4 @@ Without hardware, `socat -d -d pty,raw,echo=0 pty,raw,echo=0` gives you two conn
 
 - Register values are `uint16_t`, as on the wire. Cast to `int16_t` where a device defines a register as signed.
 - Every master call returns a `Result`: the value, or why there is none in `status()` (timeout, exception, malformed response, ...) and `exception()`.
-- Over TCP a server answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". `SetAcceptAnyUnitId(true)` answers every unit id. On a serial line, unit 0 is a broadcast: it is executed and never answered.
+- Over TCP a server answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". `SetAcceptAnyUnitId(true)` answers every unit id. On a serial line, unit 0 is a broadcast: it is executed and never answered. A server with several units (`UnitTable`, `TcpServer::AddUnit()`) answers each under its own id only, and a broadcast is executed by all of them.

@@ -16,10 +16,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <gtest/gtest.h>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "super_modbus/super_modbus.hpp"
 #include "super_modbus/transports/tcp_server.hpp"
@@ -486,10 +490,10 @@ TEST(TcpServer, TurnsAwayTheClientsItsAcceptFunctionRefuses) {
   Door door;
   Served served;
   served.server.SetAccept(
-      [](void *context, const char *address, uint16_t port) {
+      [](void *context, const TcpClient &client) {
         Door &self = *static_cast<Door *>(context);
-        self.address = address;
-        self.port = port;
+        self.address = client.address;
+        self.port = client.port;
         ++self.asked;
         return self.open;
       },
@@ -587,4 +591,852 @@ TEST(TcpServer, ClosesAndListensAgain) {
   ASSERT_TRUE(served.server.Listen("127.0.0.1", 0));
   TcpTransport again = served.Connect();
   EXPECT_EQ(Ask(served, again, ReadRequest(1, 0, 2)), kTwoZeroRegisters);
+}
+
+// Several units behind one address, who is asking, replies that come later, and waking a server that waits
+
+namespace {
+
+/** @brief Holding registers 0 to 99 that remember which client wrote to them last. */
+class Registers final : public core::DataModel {
+ public:
+  explicit Registers(uint16_t first_value = 0) { values[0] = first_value; }
+
+  ExceptionCode ReadHoldingRegisters(uint16_t address, core::MutableRegisterView out) override {
+    if (address + out.size() > values.size()) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+      out.Set(i, values[address + i]);
+    }
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode WriteHoldingRegisters(uint16_t address, core::RegisterView in) override {
+    if (address + in.size() > values.size()) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < in.size(); ++i) {
+      values[address + i] = in[i];
+    }
+    if (server != nullptr) {
+      const TcpClient *client = server->CurrentClient();
+      written_by = client != nullptr ? client->id : 0;
+    }
+    return ExceptionCode::kNone;
+  }
+
+  std::array<uint16_t, 100> values{};
+  const TcpServer *server{nullptr};  // if set: asked who is writing
+  uint32_t written_by{0};
+};
+
+/** @brief Serve until `finished` says so, for 10 s at most. */
+template <typename Finished>
+bool PollUntil(TcpServer &server, Finished finished) {
+  const auto start = Clock::now();
+  while (!finished()) {
+    if (MsSince(start) > 10000) {
+      return false;
+    }
+    (void)server.Poll(10);
+  }
+  return true;
+}
+
+/** @brief Send one request and serve until its response is there; empty if none comes in 10 s. */
+Bytes AskServer(TcpServer &server, TcpTransport &transport, const Bytes &request) {
+  EXPECT_EQ(transport.Write(request), static_cast<int>(request.size()));
+  Bytes response;
+  (void)PollUntil(server, [&] {
+    const Bytes piece = ReadSome(transport, 0);
+    response.insert(response.end(), piece.begin(), piece.end());
+    return !response.empty();
+  });
+  return response;
+}
+
+uint32_t DealtWith(const TcpServer &server) {
+  const core::ServerCounters counters = server.Counters();
+  return counters.requests + counters.ignored + counters.deferred;
+}
+
+/** @brief Send a request that is to get no answer; true if the server has seen it and nothing came back. */
+bool IsNotAnswered(TcpServer &server, TcpTransport &transport, const Bytes &request) {
+  const uint32_t before = DealtWith(server);
+  EXPECT_EQ(transport.Write(request), static_cast<int>(request.size()));
+  EXPECT_TRUE(PollUntil(server, [&] { return DealtWith(server) != before; }));
+  for (int i = 0; i < 3; ++i) {
+    (void)server.Poll(5);
+  }
+  return ReadSome(transport, 0).empty();
+}
+
+/** @brief The response to ReadRequest(transaction, _, 1, unit) from a register that holds `value`. */
+Bytes OneRegister(uint16_t transaction, uint8_t unit, uint16_t value) {
+  return Bytes{static_cast<uint8_t>(transaction >> 8), static_cast<uint8_t>(transaction), 0, 0, 0, 5, unit, 0x03, 2,
+               static_cast<uint8_t>(value >> 8),       static_cast<uint8_t>(value)};
+}
+
+/** @brief The Modbus TCP request "write `value` to holding register `address`". */
+Bytes WriteRequest(uint16_t transaction, uint16_t address, uint16_t value, uint8_t unit = 1) {
+  return Bytes{static_cast<uint8_t>(transaction >> 8),
+               static_cast<uint8_t>(transaction),
+               0,
+               0,
+               0,
+               6,
+               unit,
+               0x06,
+               static_cast<uint8_t>(address >> 8),
+               static_cast<uint8_t>(address),
+               static_cast<uint8_t>(value >> 8),
+               static_cast<uint8_t>(value)};
+}
+
+/** @brief An exception response. */
+Bytes Refusal(uint16_t transaction, uint8_t unit, uint8_t function_code, ExceptionCode code) {
+  return Bytes{static_cast<uint8_t>(transaction >> 8),     static_cast<uint8_t>(transaction), 0, 0, 0, 3, unit,
+               static_cast<uint8_t>(function_code | 0x80), static_cast<uint8_t>(code)};
+}
+
+/** @brief A pump and a tank behind one address, as units 1 and 2. */
+struct TwoUnits {
+  TwoUnits() {
+    EXPECT_TRUE(server.AddUnit(1, pump));
+    EXPECT_TRUE(server.AddUnit(2, tank));
+    EXPECT_TRUE(server.Listen("127.0.0.1", 0));
+  }
+  [[nodiscard]] TcpTransport Connect() const { return TcpTransport::Connect("127.0.0.1", server.Port(), 5000); }
+
+  Registers pump{0x1111};
+  Registers tank{0x2222};
+  TcpServer server;
+};
+
+/** @brief What the functions of a server were told, in the order they were told it. */
+struct Watcher {
+  struct Request {
+    uint32_t client;
+    uint8_t unit_id;
+    uint16_t transaction_id;
+    uint8_t function_code;
+    Bytes pdu;
+    bool known;
+  };
+
+  static bool Accept(void *watcher, const TcpClient &client) {
+    Watcher &self = *static_cast<Watcher *>(watcher);
+    self.connected.push_back(client.id);
+    self.addresses.emplace_back(client.address);
+    self.ports.push_back(client.port);
+    return true;
+  }
+  static void Gone(void *watcher, const TcpClient &client, TcpDisconnect why) {
+    Watcher &self = *static_cast<Watcher *>(watcher);
+    self.gone.emplace_back(client.id, why);
+    self.gone_addresses.emplace_back(client.address);
+  }
+  static core::RequestDecision Ask(void *watcher, const TcpRequest &request) {
+    Watcher &self = *static_cast<Watcher *>(watcher);
+    self.requests.push_back(Request{request.client.id, request.unit_id, request.transaction_id, request.function_code,
+                                    Bytes(request.pdu.begin(), request.pdu.end()), request.known});
+    self.ids.push_back(request.Id());
+    return self.decide ? self.decide(request) : core::RequestDecision::Execute();
+  }
+
+  void Watch(TcpServer &server) {
+    server.SetAccept(&Watcher::Accept, this);
+    server.SetOnDisconnect(&Watcher::Gone, this);
+    server.SetOnRequest(&Watcher::Ask, this);
+  }
+
+  std::vector<uint32_t> connected;
+  std::vector<std::string> addresses;
+  std::vector<uint16_t> ports;
+  std::vector<std::pair<uint32_t, TcpDisconnect>> gone;
+  std::vector<std::string> gone_addresses;
+  std::vector<Request> requests;
+  std::vector<TcpRequestId> ids;
+  std::function<core::RequestDecision(const TcpRequest &)> decide;
+};
+
+}  // namespace
+
+TEST(TcpServerUnits, EachUnitAnswersToItsOwnId) {
+  TwoUnits site;
+  EXPECT_EQ(site.server.Units(), 2U);
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(2, 0, 1, 2)), OneRegister(2, 2, 0x2222));
+
+  EXPECT_EQ(AskServer(site.server, client, WriteRequest(3, 5, 77, 2)), WriteRequest(3, 5, 77, 2));
+  EXPECT_EQ(site.tank.values[5], 77);
+  EXPECT_EQ(site.pump.values[5], 0) << "the write was for the other unit";
+
+  // Nobody has these ids, and "the device at this address" is not one device here
+  for (const uint8_t unit : {uint8_t{3}, uint8_t{0}, uint8_t{255}}) {
+    EXPECT_TRUE(IsNotAnswered(site.server, client, ReadRequest(4, 0, 1, unit))) << "unit " << int{unit};
+  }
+  site.server.SetAcceptAnyUnitId(true);
+  EXPECT_TRUE(IsNotAnswered(site.server, client, ReadRequest(5, 0, 1, 3))) << "which of the two would answer?";
+  EXPECT_EQ(site.server.Counters().ignored, 4U);
+  EXPECT_EQ(site.server.Counters().requests, 3U);
+}
+
+TEST(TcpServerUnits, AreAddedAndRemovedWhileClientsAreConnected) {
+  TwoUnits site;
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+
+  Registers meter(0x3333);
+  EXPECT_FALSE(site.server.AddUnit(2, meter)) << "the id is taken";
+  EXPECT_TRUE(site.server.AddUnit(3, meter));
+  EXPECT_EQ(site.server.Units(), 3U);
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(2, 0, 1, 3)), OneRegister(2, 3, 0x3333));
+
+  EXPECT_FALSE(site.server.RemoveUnit(9));
+  EXPECT_TRUE(site.server.RemoveUnit(1));
+  EXPECT_EQ(site.server.Units(), 2U);
+  EXPECT_TRUE(IsNotAnswered(site.server, client, ReadRequest(3, 0, 1, 1)));
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(4, 0, 1, 2)), OneRegister(4, 2, 0x2222));
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(5, 0, 1, 3)), OneRegister(5, 3, 0x3333));
+
+  // Down to one unit, the address itself answers again
+  EXPECT_TRUE(site.server.RemoveUnit(3));
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(6, 0, 1, 255)), OneRegister(6, 255, 0x2222));
+}
+
+TEST(TcpServerUnits, AServerWithoutUnitsAnswersNobodyUntilItHasOne) {
+  TcpServer server;
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+  EXPECT_EQ(server.Units(), 0U);
+  TcpTransport client = TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+  EXPECT_TRUE(IsNotAnswered(server, client, ReadRequest(1, 0, 1, 1)));
+
+  Registers only(0x4444);
+  ASSERT_TRUE(server.AddUnit(7, only));
+  // One unit: its id, and the two that mean "the device at this address"
+  EXPECT_EQ(AskServer(server, client, ReadRequest(2, 0, 1, 7)), OneRegister(2, 7, 0x4444));
+  EXPECT_EQ(AskServer(server, client, ReadRequest(3, 0, 1, 0)), OneRegister(3, 0, 0x4444));
+  EXPECT_EQ(AskServer(server, client, ReadRequest(4, 0, 1, 255)), OneRegister(4, 255, 0x4444));
+  EXPECT_TRUE(IsNotAnswered(server, client, ReadRequest(5, 0, 1, 8)));
+}
+
+TEST(TcpServerUnits, ServesSeveralSlaves) {
+  TcpSlave pump(1);
+  TcpSlave tank(2);
+  pump.AddHoldingRegisters({0, 10});
+  tank.AddHoldingRegisters({0, 10});
+  (void)pump.SetHoldingRegister(0, 11);
+  (void)tank.SetHoldingRegister(0, 22);
+  TcpServer server;
+  ASSERT_TRUE(server.AddUnit(pump));
+  ASSERT_TRUE(server.AddUnit(tank));
+  EXPECT_FALSE(server.AddUnit(tank));
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+
+  std::atomic<bool> finished{false};
+  std::vector<uint16_t> read;
+  bool written = false;
+  Status absent = Status::kOk;
+  std::thread client([&] {
+    TcpTransport transport = TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+    TcpMaster master(transport);
+    master.SetTimeout(300);
+    for (const uint8_t unit : {uint8_t{1}, uint8_t{2}}) {
+      const auto values = master.ReadHoldingRegisters(unit, 0, 1);
+      read.push_back(values ? (*values)[0] : uint16_t{0xFFFF});
+    }
+    written = static_cast<bool>(master.WriteSingleRegister(2, 3, 99));
+    absent = master.ReadHoldingRegisters(3, 0, 1).status();
+    finished = true;
+  });
+  EXPECT_TRUE(PollUntil(server, [&] { return finished.load(); }));
+  client.join();
+  EXPECT_EQ(read, (std::vector<uint16_t>{11, 22}));
+  EXPECT_TRUE(written);
+  EXPECT_EQ(tank.GetHoldingRegister(3), 99);
+  EXPECT_EQ(pump.GetHoldingRegister(3), 0);
+  EXPECT_EQ(absent, Status::kTimeout) << "nobody answers for a unit that is not there";
+}
+
+TEST(TcpServerUnits, AUnitCountsItsRequestsOverAllItsClients) {
+  TwoUnits site;
+  TcpTransport first = site.Connect();
+  TcpTransport second = site.Connect();
+  EXPECT_EQ(AskServer(site.server, first, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  EXPECT_EQ(AskServer(site.server, second, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  EXPECT_EQ(AskServer(site.server, second, ReadRequest(1, 0, 1, 2)), OneRegister(1, 2, 0x2222));
+  // Function code 11, "get communication event counter": the status word, then the count
+  EXPECT_EQ(AskServer(site.server, first, Bytes{0, 2, 0, 0, 0, 2, 1, 0x0B}),
+            (Bytes{0, 2, 0, 0, 0, 6, 1, 0x0B, 0, 0, 0, 2}));
+  EXPECT_EQ(AskServer(site.server, first, Bytes{0, 3, 0, 0, 0, 2, 2, 0x0B}),
+            (Bytes{0, 3, 0, 0, 0, 6, 2, 0x0B, 0, 0, 0, 1}));
+}
+
+TEST(TcpServerClients, TheServerTellsWhoConnectsAndWhoLeavesAndWhy) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  site.server.SetMaxClients(3);
+
+  TcpTransport hangs_up = site.Connect();
+  EXPECT_EQ(AskServer(site.server, hangs_up, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  TcpTransport talks_nonsense = site.Connect();
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Clients() == 2; }));
+  TcpTransport is_thrown_out = site.Connect();
+  EXPECT_EQ(AskServer(site.server, is_thrown_out, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+
+  // Numbered as they came, each with the address and port it connected from
+  EXPECT_EQ(watcher.connected, (std::vector<uint32_t>{1, 2, 3}));
+  EXPECT_EQ(watcher.addresses, (std::vector<std::string>{"127.0.0.1", "127.0.0.1", "127.0.0.1"}));
+  EXPECT_NE(watcher.ports[0], 0);
+  EXPECT_NE(watcher.ports[0], watcher.ports[1]);
+  EXPECT_TRUE(watcher.gone.empty());
+
+  hangs_up.Close();
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 1; }));
+  const std::string http = "GET / HTTP/1.1\r\n\r\n";
+  EXPECT_EQ(talks_nonsense.Write(core::ByteView(reinterpret_cast<const uint8_t *>(http.data()), http.size())),
+            static_cast<int>(http.size()));
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 2; }));
+  EXPECT_TRUE(site.server.Disconnect(3));
+  EXPECT_FALSE(site.server.Disconnect(3)) << "it is gone";
+  EXPECT_FALSE(site.server.Disconnect(99));
+
+  const std::vector<std::pair<uint32_t, TcpDisconnect>> expected{
+      {1, TcpDisconnect::kClosed}, {2, TcpDisconnect::kNotModbus}, {3, TcpDisconnect::kByServer}};
+  EXPECT_EQ(watcher.gone, expected);
+  EXPECT_EQ(watcher.gone_addresses, (std::vector<std::string>{"127.0.0.1", "127.0.0.1", "127.0.0.1"}));
+  EXPECT_EQ(site.server.Clients(), 0U);
+  EXPECT_EQ(site.server.Stats().disconnected, 1U);
+  std::array<uint8_t, 16> piece{};
+  EXPECT_LT(is_thrown_out.Read(core::ByteSpan(piece.data(), piece.size()), 2000), 0) << "its connection was closed";
+
+  // The next client gets the next number: none is given twice
+  TcpTransport later = site.Connect();
+  EXPECT_EQ(AskServer(site.server, later, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  EXPECT_EQ(watcher.connected.back(), 4U);
+}
+
+TEST(TcpServerClients, AreToldOfWhenTheServerMakesRoomTimesThemOutOrCloses) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  site.server.SetMaxClients(1);
+
+  TcpTransport first = site.Connect();
+  EXPECT_EQ(AskServer(site.server, first, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  TcpTransport second = site.Connect();
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 1; }));
+  EXPECT_EQ(watcher.gone[0], std::make_pair(uint32_t{1}, TcpDisconnect::kDisplaced));
+
+  site.server.SetIdleTimeout(30);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 2; }));
+  EXPECT_EQ(watcher.gone[1], std::make_pair(uint32_t{2}, TcpDisconnect::kIdle));
+  site.server.SetIdleTimeout(0);
+
+  TcpTransport third = site.Connect();
+  EXPECT_EQ(AskServer(site.server, third, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  site.server.Close();
+  ASSERT_EQ(watcher.gone.size(), 3U);
+  EXPECT_EQ(watcher.gone[2], std::make_pair(uint32_t{3}, TcpDisconnect::kByServer));
+  EXPECT_EQ(site.server.Stats().disconnected, 0U) << "that counts what Disconnect() did";
+}
+
+TEST(TcpServerClients, ADataModelAndATraceFunctionCanAskWhoIsBeingServed) {
+  struct Tracer {
+    static void Trace(void *tracer, const core::TraceEvent &event) {
+      Tracer &self = *static_cast<Tracer *>(tracer);
+      const TcpClient *client = self.server->CurrentClient();
+      (event.kind == core::TraceKind::kReceived ? self.received_from : self.sent_to)
+          .push_back(client != nullptr ? client->id : 0);
+    }
+    const TcpServer *server{nullptr};
+    std::vector<uint32_t> received_from;
+    std::vector<uint32_t> sent_to;
+  };
+  TwoUnits site;
+  site.pump.server = &site.server;
+  Tracer tracer;
+  tracer.server = &site.server;
+  site.server.SetTrace(&Tracer::Trace, &tracer);
+  EXPECT_EQ(site.server.CurrentClient(), nullptr);
+
+  TcpTransport first = site.Connect();
+  TcpTransport second = site.Connect();
+  EXPECT_EQ(AskServer(site.server, first, WriteRequest(1, 0, 5, 1)), WriteRequest(1, 0, 5, 1));
+  EXPECT_EQ(site.pump.written_by, 1U);
+  EXPECT_EQ(AskServer(site.server, second, WriteRequest(1, 0, 6, 1)), WriteRequest(1, 0, 6, 1));
+  EXPECT_EQ(site.pump.written_by, 2U);
+  EXPECT_EQ(AskServer(site.server, first, WriteRequest(2, 0, 7, 1)), WriteRequest(2, 0, 7, 1));
+  EXPECT_EQ(site.pump.written_by, 1U);
+
+  EXPECT_EQ(tracer.received_from, (std::vector<uint32_t>{1, 2, 1}));
+  EXPECT_EQ(tracer.sent_to, (std::vector<uint32_t>{1, 2, 1}));
+  EXPECT_EQ(site.server.CurrentClient(), nullptr) << "nobody is being served now";
+}
+
+TEST(TcpServerRequests, TheRequestFunctionIsToldWhoAsksWhichUnitForWhat) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  TcpTransport first = site.Connect();
+  TcpTransport second = site.Connect();
+  EXPECT_EQ(AskServer(site.server, first, ReadRequest(0x0101, 0, 1, 2)), OneRegister(0x0101, 2, 0x2222));
+  EXPECT_EQ(AskServer(site.server, second, WriteRequest(0x0202, 4, 9, 1)), WriteRequest(0x0202, 4, 9, 1));
+  EXPECT_TRUE(IsNotAnswered(site.server, second, ReadRequest(0x0303, 0, 1, 9)));
+
+  ASSERT_EQ(watcher.requests.size(), 3U);
+  EXPECT_EQ(watcher.requests[0].client, 1U);
+  EXPECT_EQ(watcher.requests[0].unit_id, 2);
+  EXPECT_EQ(watcher.requests[0].transaction_id, 0x0101);
+  EXPECT_EQ(watcher.requests[0].function_code, 0x03);
+  EXPECT_EQ(watcher.requests[0].pdu, (Bytes{0x03, 0, 0, 0, 1}));
+  EXPECT_TRUE(watcher.requests[0].known);
+
+  EXPECT_EQ(watcher.requests[1].client, 2U);
+  EXPECT_EQ(watcher.requests[1].unit_id, 1);
+  EXPECT_EQ(watcher.requests[1].function_code, 0x06);
+  EXPECT_EQ(watcher.requests[1].pdu, (Bytes{0x06, 0, 4, 0, 9}));
+
+  EXPECT_EQ(watcher.requests[2].unit_id, 9);
+  EXPECT_FALSE(watcher.requests[2].known) << "no unit here has id 9";
+
+  site.server.SetOnRequest(nullptr);  // also for the clients that are connected
+  EXPECT_EQ(AskServer(site.server, first, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  EXPECT_EQ(watcher.requests.size(), 3U);
+}
+
+TEST(TcpServerRequests, TheRequestFunctionCanLetOnlySomeClientsWrite) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [](const TcpRequest &request) {
+    const bool is_write = request.function_code == 0x06 || request.function_code == 0x10;
+    return is_write && request.client.id != 1 ? core::RequestDecision::Refuse(ExceptionCode::kIllegalFunction)
+                                              : core::RequestDecision::Execute();
+  };
+  TcpTransport trusted = site.Connect();
+  EXPECT_EQ(AskServer(site.server, trusted, WriteRequest(1, 0, 5, 1)), WriteRequest(1, 0, 5, 1));
+  TcpTransport other = site.Connect();
+  EXPECT_EQ(AskServer(site.server, other, WriteRequest(2, 0, 6, 1)),
+            Refusal(2, 1, 0x06, ExceptionCode::kIllegalFunction));
+  EXPECT_EQ(site.pump.values[0], 5) << "the write that was refused never reached the unit";
+  EXPECT_EQ(AskServer(site.server, other, ReadRequest(3, 0, 1, 1)), OneRegister(3, 1, 5)) << "reading is for everyone";
+  EXPECT_EQ(site.server.Counters().exceptions, 1U);
+}
+
+TEST(TcpServerRequests, TheRequestFunctionDecidesWhatAUnitThatIsNotHereAnswers) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [](const TcpRequest &request) {
+    return request.known ? core::RequestDecision::Execute()
+                         : core::RequestDecision::Refuse(ExceptionCode::kGatewayPathUnavailable);
+  };
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 9)),
+            Refusal(1, 9, 0x03, ExceptionCode::kGatewayPathUnavailable));
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(2, 0, 1, 2)), OneRegister(2, 2, 0x2222));
+
+  watcher.decide = [](const TcpRequest & /*request*/) { return core::RequestDecision::Ignore(); };
+  EXPECT_TRUE(IsNotAnswered(site.server, client, ReadRequest(3, 0, 1, 2)));
+  EXPECT_EQ(site.server.Counters().ignored, 1U);
+}
+
+TEST(TcpServerRequests, TheRequestFunctionCanDisconnectTheClientThatAsks) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [&site](const TcpRequest &request) {
+    if (request.function_code == 0x06) {
+      EXPECT_TRUE(site.server.Disconnect(request.client.id));
+      return core::RequestDecision::Ignore();
+    }
+    return core::RequestDecision::Execute();
+  };
+  TcpTransport client = site.Connect();
+  // A write, and behind it in the same piece a read that must not be answered any more
+  Bytes both = WriteRequest(1, 0, 5, 1);
+  const Bytes read = ReadRequest(2, 0, 1, 1);
+  both.insert(both.end(), read.begin(), read.end());
+  EXPECT_EQ(client.Write(both), static_cast<int>(both.size()));
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 1; }));
+  EXPECT_EQ(watcher.gone[0], std::make_pair(uint32_t{1}, TcpDisconnect::kByServer));
+  EXPECT_EQ(site.pump.values[0], 0x1111) << "the write was not carried out";
+  EXPECT_EQ(site.server.Counters().requests, 0U);
+  EXPECT_EQ(site.server.Counters().replies, 0U);
+  std::array<uint8_t, 16> piece{};
+  EXPECT_LT(client.Read(core::ByteSpan(piece.data(), piece.size()), 2000), 0);
+
+  TcpTransport next = site.Connect();
+  EXPECT_EQ(AskServer(site.server, next, ReadRequest(3, 0, 1, 2)), OneRegister(3, 2, 0x2222));
+}
+
+TEST(TcpServerLateReplies, ARequestThatIsPutOffHoldsUpNobodyAndIsAnsweredLater) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  // Unit 40 is somewhere that takes its time, as the devices behind a gateway are
+  watcher.decide = [](const TcpRequest &request) {
+    return request.unit_id == 40 ? core::RequestDecision::Later() : core::RequestDecision::Execute();
+  };
+  TcpTransport waits = site.Connect();
+  TcpTransport other = site.Connect();
+
+  const Bytes request = ReadRequest(0x0A01, 0, 1, 40);
+  EXPECT_EQ(waits.Write(request), 12);
+  int put_off = 0;
+  for (const auto start = Clock::now(); put_off == 0 && MsSince(start) < 10000;) {
+    put_off += site.server.Poll(10);
+  }
+  EXPECT_EQ(put_off, 1) << "Poll() counts a request that was put off";
+  EXPECT_TRUE(ReadSome(waits, 0).empty()) << "nothing is sent yet";
+  EXPECT_EQ(waits.Write(WriteRequest(0x0A02, 3, 8, 40)), 12);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().deferred == 2; }));
+
+  // Meanwhile everyone is served, the client that waits included
+  EXPECT_EQ(AskServer(site.server, other, ReadRequest(1, 0, 1, 2)), OneRegister(1, 2, 0x2222));
+  EXPECT_EQ(AskServer(site.server, waits, ReadRequest(0x0A03, 0, 1, 1)), OneRegister(0x0A03, 1, 0x1111));
+
+  // The answers, in the order they happen to be ready: each under the transaction id of its request
+  ASSERT_EQ(watcher.ids.size(), 4U);
+  EXPECT_TRUE(site.server.ReplyException(watcher.ids[1], ExceptionCode::kGatewayTargetDeviceFailedToRespond));
+  EXPECT_EQ(ReadSome(waits, 2000), Refusal(0x0A02, 40, 0x06, ExceptionCode::kGatewayTargetDeviceFailedToRespond));
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0xAB, 0xCD}));
+  EXPECT_EQ(ReadSome(waits, 2000), OneRegister(0x0A01, 40, 0xABCD));
+
+  const core::ServerCounters counters = site.server.Counters();
+  EXPECT_EQ(counters.deferred, 2U);
+  EXPECT_EQ(counters.requests, 2U);
+  EXPECT_EQ(counters.replies, 4U);
+  EXPECT_EQ(counters.exceptions, 1U);
+}
+
+TEST(TcpServerLateReplies, AReplyForAClientThatIsGoneIsNotSent) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [](const TcpRequest & /*request*/) { return core::RequestDecision::Later(); };
+  {
+    TcpTransport client = site.Connect();
+    EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 1)), 12);
+    EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().deferred == 1; }));
+  }
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Clients() == 0; }));
+  ASSERT_EQ(watcher.ids.size(), 1U);
+  EXPECT_FALSE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0, 1}));
+  EXPECT_FALSE(site.server.ReplyException(watcher.ids[0], ExceptionCode::kServerDeviceBusy));
+  EXPECT_EQ(site.server.Counters().replies, 0U);
+
+  // Nor one that could not be a frame
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(client.Write(ReadRequest(2, 0, 1, 1)), 12);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().deferred == 2; }));
+  ASSERT_EQ(watcher.ids.size(), 2U);
+  const TcpRequestId second = watcher.ids.back();
+  EXPECT_FALSE(site.server.Reply(second, Bytes{}));
+  EXPECT_FALSE(site.server.Reply(second, Bytes(core::kMaxPduSize + 1, 0x03)));
+  EXPECT_TRUE(site.server.Reply(second, Bytes{0x03, 2, 0, 1}));
+  EXPECT_EQ(ReadSome(client, 2000), OneRegister(2, 1, 1));
+}
+
+TEST(TcpServerLateReplies, TheRequestFunctionCanAnswerARequestItselfAtOnce) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [&site](const TcpRequest &request) {
+    if (request.unit_id != 40) {
+      return core::RequestDecision::Execute();
+    }
+    EXPECT_TRUE(site.server.Reply(request.Id(), Bytes{0x03, 2, 0x12, 0x34}));
+    return core::RequestDecision::Later();
+  };
+  TcpTransport client = site.Connect();
+  // Two requests in one piece: the answers keep their order
+  Bytes both = ReadRequest(1, 0, 1, 40);
+  const Bytes second = ReadRequest(2, 0, 1, 2);
+  both.insert(both.end(), second.begin(), second.end());
+  EXPECT_EQ(client.Write(both), 24);
+  Bytes responses;
+  EXPECT_TRUE(PollUntil(site.server, [&] {
+    const Bytes piece = ReadSome(client, 0);
+    responses.insert(responses.end(), piece.begin(), piece.end());
+    return responses.size() >= 22;
+  }));
+  Bytes expected = OneRegister(1, 40, 0x1234);
+  const Bytes after = OneRegister(2, 2, 0x2222);
+  expected.insert(expected.end(), after.begin(), after.end());
+  EXPECT_EQ(responses, expected);
+}
+
+TEST(TcpServerLateReplies, AnAnswerFromAnotherThreadIsHandedOverWithWake) {
+  TwoUnits site;
+  struct Gateway {
+    std::mutex mutex;
+    std::vector<TcpRequestId> asked;                      // what the server put off, for the worker
+    std::vector<std::pair<TcpRequestId, Bytes>> answers;  // what the worker has ready, for the server
+  };
+  Gateway gateway;
+  site.server.SetOnRequest(
+      [](void *context, const TcpRequest &request) {
+        if (request.unit_id != 40) {
+          return core::RequestDecision::Execute();
+        }
+        Gateway &self = *static_cast<Gateway *>(context);
+        const std::lock_guard<std::mutex> lock(self.mutex);
+        self.asked.push_back(request.Id());
+        return core::RequestDecision::Later();
+      },
+      &gateway);
+
+  std::atomic<bool> stop{false};
+  // The device behind the gateway: it takes 30 ms over every answer
+  std::thread worker([&] {
+    while (!stop) {
+      std::vector<TcpRequestId> asked;
+      {
+        const std::lock_guard<std::mutex> lock(gateway.mutex);
+        asked.swap(gateway.asked);
+      }
+      if (asked.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        continue;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      {
+        const std::lock_guard<std::mutex> lock(gateway.mutex);
+        for (const TcpRequestId &id : asked) {
+          gateway.answers.emplace_back(id, Bytes{0x03, 2, 0x56, 0x78});
+        }
+      }
+      EXPECT_TRUE(site.server.Wake());
+    }
+  });
+  // The server waits without a time limit: only requests and Wake() end its wait
+  std::thread serving([&] {
+    while (!stop) {
+      (void)site.server.Poll(kWaitForever);
+      std::vector<std::pair<TcpRequestId, Bytes>> answers;
+      {
+        const std::lock_guard<std::mutex> lock(gateway.mutex);
+        answers.swap(gateway.answers);
+      }
+      for (const auto &answer : answers) {
+        EXPECT_TRUE(site.server.Reply(answer.first, answer.second));
+      }
+    }
+  });
+
+  {
+    TcpTransport slow_transport = site.Connect();
+    TcpTransport fast_transport = site.Connect();
+    TcpMaster slow(slow_transport);
+    TcpMaster fast(fast_transport);
+    slow.SetTimeout(5000);
+    fast.SetTimeout(5000);
+    std::thread slow_client([&] {
+      for (int i = 0; i < 3; ++i) {
+        const auto values = slow.ReadHoldingRegisters(40, 0, 1);
+        EXPECT_TRUE(values && (*values)[0] == 0x5678);
+      }
+    });
+    // While the slow answers are on their way, the units that are here answer at once
+    const auto start = Clock::now();
+    int64_t slowest_ms = 0;
+    for (int i = 0; i < 50; ++i) {
+      const auto asked = Clock::now();
+      const auto values = fast.ReadHoldingRegisters(2, 0, 1);
+      EXPECT_TRUE(values && (*values)[0] == 0x2222);
+      slowest_ms = std::max(slowest_ms, MsSince(asked));
+    }
+    slow_client.join();
+    EXPECT_GE(MsSince(start), 60) << "three answers of 30 ms each cannot have come sooner";
+    EXPECT_LT(slowest_ms, 1000) << "a unit that is here waited for the one that is not";
+  }
+  stop = true;
+  EXPECT_TRUE(site.server.Wake());
+  serving.join();
+  worker.join();
+}
+
+TEST(TcpServerWake, EndsAWaitWithoutATimeLimit) {
+  TwoUnits site;
+  EXPECT_TRUE(site.server.CanWake());
+  std::atomic<int> returned{-99};
+  std::thread serving([&] { returned = site.server.Poll(kWaitForever); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(returned.load(), -99) << "nothing has happened: it is still waiting";
+  const auto woken = Clock::now();
+  EXPECT_TRUE(site.server.Wake());
+  serving.join();
+  EXPECT_LT(MsSince(woken), 1000);
+  EXPECT_EQ(returned.load(), 0) << "no request was served";
+}
+
+TEST(TcpServerWake, BeforeAWaitEndsTheNextOneAndOnlyThatOne) {
+  TwoUnits site;
+  for (int i = 0; i < 100; ++i) {
+    EXPECT_TRUE(site.server.Wake());  // however many: one wait ends
+  }
+  auto start = Clock::now();
+  EXPECT_EQ(site.server.Poll(5000), 0);
+  EXPECT_LT(MsSince(start), 1000);
+
+  start = Clock::now();
+  EXPECT_EQ(site.server.Poll(60), 0);
+  EXPECT_GE(MsSince(start), 50) << "nothing was left over to end this wait";
+
+  EXPECT_TRUE(site.server.Wake());
+  start = Clock::now();
+  EXPECT_EQ(site.server.Poll(5000), 0);
+  EXPECT_LT(MsSince(start), 1000) << "a later call works like the first";
+}
+
+TEST(TcpServerWake, StillServesWhatHasArrived) {
+  TwoUnits site;
+  TcpTransport client = site.Connect();
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Clients() == 1; }));
+  EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 2)), 12);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));  // so that the request is there before the wake-up
+  EXPECT_TRUE(site.server.Wake());
+  EXPECT_EQ(site.server.Poll(5000), 1);
+  EXPECT_EQ(ReadSome(client, 2000), OneRegister(1, 2, 0x2222));
+}
+
+TEST(TcpServerWake, WorksWhileTheServerListens) {
+  Registers model;
+  TcpServer server(model, 1);
+  EXPECT_FALSE(server.CanWake());
+  EXPECT_FALSE(server.Wake()) << "it has never listened: there is nothing to wake";
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+  EXPECT_TRUE(server.CanWake());
+  EXPECT_TRUE(server.Wake());
+
+  // A closed server holds nothing to be woken with, and what woke it before is forgotten
+  server.Close();
+  EXPECT_FALSE(server.CanWake());
+  EXPECT_FALSE(server.Wake());
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+  EXPECT_TRUE(server.CanWake());
+  auto start = Clock::now();
+  EXPECT_EQ(server.Poll(60), 0);
+  EXPECT_GE(MsSince(start), 50) << "the wake-up from before it was closed does not end this wait";
+
+  EXPECT_TRUE(server.Wake());
+  start = Clock::now();
+  EXPECT_EQ(server.Poll(5000), 0);
+  EXPECT_LT(MsSince(start), 1000) << "and it is woken as before";
+}
+
+TEST(TcpServerSendFunction, SeesEveryFrameBeforeItIsSentAndMayChangeOrDropIt) {
+  struct Meddler {
+    static void Send(void *meddler, const TcpClient &client, core::ByteSpan frame, size_t &size) {
+      Meddler &self = *static_cast<Meddler *>(meddler);
+      self.seen.emplace_back(frame.data(), frame.data() + size);
+      self.clients.push_back(client.id);
+      self.room = frame.size();
+      switch (self.what) {
+        case 1:
+          frame[size - 1] ^= 0xFF;  // damage the last byte
+          break;
+        case 2:
+          size = 0;  // send nothing
+          break;
+        case 3:
+          frame[size] = 0xEE;  // one byte too many
+          ++size;
+          break;
+        default:
+          break;
+      }
+    }
+    /** @brief What it does to the frames from now on. */
+    void Do(int next) { what = next; }
+    static void Trace(void *meddler, const core::TraceEvent &event) {
+      if (event.kind == core::TraceKind::kSent) {
+        static_cast<Meddler *>(meddler)->traced.emplace_back(event.bytes.begin(), event.bytes.end());
+      }
+    }
+    int what{0};
+    size_t room{0};
+    std::vector<Bytes> seen;
+    std::vector<uint32_t> clients;
+    std::vector<Bytes> traced;
+  };
+  TwoUnits site;
+  Meddler meddler;
+  site.server.SetOnSend(&Meddler::Send, &meddler);
+  site.server.SetTrace(&Meddler::Trace, &meddler);
+  TcpTransport client = site.Connect();
+
+  const Bytes honest = OneRegister(1, 2, 0x2222);
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 2)), honest);
+  EXPECT_EQ(meddler.room, core::MbapFraming::kMaxAduSize);
+
+  meddler.Do(1);
+  Bytes damaged = honest;
+  damaged.back() ^= 0xFF;
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 2)), damaged);
+
+  meddler.Do(2);
+  EXPECT_TRUE(IsNotAnswered(site.server, client, ReadRequest(1, 0, 1, 2)));
+
+  meddler.Do(3);
+  Bytes longer = honest;
+  longer.push_back(0xEE);
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 2)), longer);
+
+  // It was shown what the server made, each time, and the trace shows what went out
+  EXPECT_EQ(meddler.seen, (std::vector<Bytes>{honest, honest, honest, honest}));
+  EXPECT_EQ(meddler.clients, (std::vector<uint32_t>{1, 1, 1, 1}));
+  EXPECT_EQ(meddler.traced, (std::vector<Bytes>{honest, damaged, longer}));
+  EXPECT_EQ(site.server.Counters().replies, 4U) << "the counters count what the server made";
+
+  // Replies that are given later pass through it as well
+  meddler.Do(1);
+  Watcher watcher;
+  watcher.decide = [](const TcpRequest & /*request*/) { return core::RequestDecision::Later(); };
+  site.server.SetOnRequest(&Watcher::Ask, &watcher);
+  EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 2)), 12);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().deferred == 1; }));
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0x22, 0x22}));
+  EXPECT_EQ(ReadSome(client, 2000), damaged);
+
+  site.server.SetOnRequest(nullptr);
+  site.server.SetOnSend(nullptr);
+  EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 2)), honest);
+}
+
+TEST(TcpServerSendFunction, CanDisconnectTheClientInsteadOfAnswering) {
+  TwoUnits site;
+  Watcher watcher;
+  site.server.SetOnDisconnect(&Watcher::Gone, &watcher);
+  site.server.SetOnSend(
+      [](void *server, const TcpClient &client, core::ByteSpan /*frame*/, size_t &size) {
+        EXPECT_TRUE(static_cast<TcpServer *>(server)->Disconnect(client.id));
+        size = 0;
+      },
+      &site.server);
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 2)), 12);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.gone.size() == 1; }));
+  EXPECT_EQ(watcher.gone[0], std::make_pair(uint32_t{1}, TcpDisconnect::kByServer));
+  std::array<uint8_t, 16> piece{};
+  EXPECT_LT(client.Read(core::ByteSpan(piece.data(), piece.size()), 2000), 0);
+}
+
+TEST(TcpServerClients, AServerThatIsDestroyedTellsNothing) {
+  Watcher watcher;
+  TcpTransport client;
+  {
+    TwoUnits site;
+    watcher.Watch(site.server);
+    client = site.Connect();
+    EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 1)), OneRegister(1, 1, 0x1111));
+  }
+  EXPECT_TRUE(watcher.gone.empty());
+  std::array<uint8_t, 16> piece{};
+  EXPECT_LT(client.Read(core::ByteSpan(piece.data(), piece.size()), 2000), 0) << "but its clients are disconnected";
 }

@@ -8,8 +8,8 @@ runs it and talks Modbus to it on every change, and you can do the same without 
 
 | | |
 |---|---|
-| Flash | 6.5 kB, of which the Modbus server and the device's data are 5.7 kB |
-| RAM | 720 bytes, plus the stack (1 kB reserved) |
+| Flash | 6.8 kB, of which the Modbus server and the device's data are 6.0 kB |
+| RAM | 744 bytes, plus the stack (1 kB reserved) |
 | Heap, exceptions, RTTI | none |
 | Language | C++11 |
 

@@ -19,6 +19,25 @@ int64_t MsSince(Clock::time_point start) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
 }
 
+/**
+ * @brief Wait until a thread that calls Poll() without a time limit has got as far as `done` says.
+ *
+ * If it has not within five seconds, a client connects to `port`, which ends the wait of a server that was not
+ * woken: the test then fails instead of standing still.
+ */
+template <typename Done>
+bool WokenUntil(uint16_t port, Done done) {
+  const auto start = Clock::now();
+  while (!done()) {
+    if (MsSince(start) > 5000) {
+      const TcpTransport unstick = TcpTransport::Connect("127.0.0.1", port, 5000);
+      return false;
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
 /** @brief A device and the master that talks to it, each in a thread of its own, over a connection of their own. */
 template <typename MasterT, typename SlaveT>
 void Converse(uint16_t exchanges, std::atomic<int> &failures) {
@@ -247,4 +266,149 @@ TEST(Threads, ATcpServerServesASlaveThatOtherThreadsUpdate) {
   EXPECT_EQ(failures, 0);
   EXPECT_GE(reads, 1200U);
   EXPECT_GT(updates, 100U);
+}
+
+// "Any thread may call Wake()": while the server serves, waits without a time limit, and is stopped by a wake-up
+TEST(Threads, ATcpServerIsWokenByOtherThreadsWhileItServes) {
+  TcpSlave slave(1);
+  slave.AddHoldingRegisters({0, 4});
+  TcpServer server(slave);
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+  const uint16_t port = server.Port();
+
+  std::atomic<bool> stop{false};
+  std::atomic<bool> ended{false};
+  std::atomic<uint32_t> returns{0};
+  std::thread serving([&] {
+    while (!stop) {
+      (void)server.Poll(kWaitForever);
+      ++returns;
+    }
+    ended = true;
+  });
+  std::atomic<uint32_t> wakes{0};
+  std::atomic<int> failures{0};
+  std::vector<std::thread> wakers;
+  for (int i = 0; i < 3; ++i) {
+    wakers.emplace_back([&] {
+      while (!stop) {
+        if (!server.Wake()) {
+          ++failures;
+        }
+        ++wakes;
+        std::this_thread::yield();
+      }
+    });
+  }
+  {
+    TcpTransport transport = TcpTransport::Connect("127.0.0.1", port, 5000);
+    TcpMaster master(transport);
+    master.SetTimeout(10000);
+    const auto start = Clock::now();
+    for (uint16_t exchange = 1; exchange <= 300 || MsSince(start) < 100; ++exchange) {
+      if (!master.WriteSingleRegister(1, 0, exchange) ||
+          master.ReadHoldingRegisters(1, 0, 1) != std::vector<uint16_t>{exchange}) {
+        ++failures;
+        break;
+      }
+    }
+  }
+  stop = true;
+  for (std::thread &waker : wakers) {
+    waker.join();
+  }
+  // The server waits without a time limit: this is what ends it
+  EXPECT_TRUE(server.Wake());
+  const bool woken = WokenUntil(port, [&ended] { return ended.load(); });
+  serving.join();
+  EXPECT_TRUE(woken);
+  EXPECT_EQ(failures, 0);
+  EXPECT_GT(wakes, 0U);
+  EXPECT_GT(returns, 0U);
+}
+
+// No Wake() is lost, however it falls between those of other threads and the server taking note of them: after
+// each burst from several threads, one more call still ends a wait without a time limit
+TEST(Threads, AWakeAfterManyFromOtherThreadsStillEndsTheWait) {
+  TcpSlave slave(1);
+  TcpServer server(slave);
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+  const uint16_t port = server.Port();
+
+  std::atomic<bool> stop{false};
+  std::atomic<bool> ended{false};
+  std::atomic<uint32_t> returns{0};
+  std::thread serving([&] {
+    while (!stop) {
+      (void)server.Poll(kWaitForever);
+      ++returns;
+    }
+    ended = true;
+  });
+  int lost = 0;
+  for (int round = 0; round < 200 && lost == 0; ++round) {
+    std::vector<std::thread> wakers;
+    for (int i = 0; i < 3; ++i) {
+      wakers.emplace_back([&server] {
+        for (int call = 0; call < 50; ++call) {
+          (void)server.Wake();
+        }
+      });
+    }
+    for (std::thread &waker : wakers) {
+      waker.join();
+    }
+    // What the burst left behind is taken by a return or two; then the server waits again
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const uint32_t before = returns;
+    EXPECT_TRUE(server.Wake());
+    if (!WokenUntil(port, [&returns, before] { return returns != before; })) {
+      ++lost;
+    }
+  }
+  stop = true;
+  (void)server.Wake();
+  const bool woken = WokenUntil(port, [&ended] { return ended.load(); });
+  serving.join();
+  EXPECT_EQ(lost, 0);
+  EXPECT_TRUE(woken);
+}
+
+// Wake() from other threads while the server is closed and listens again: a call finds the server listening or
+// closed, never a socket that is no longer the server's
+TEST(Threads, ATcpServerIsClosedAndReopenedWhileOtherThreadsWakeIt) {
+  TcpSlave slave(1);
+  TcpServer server(slave);
+  std::atomic<bool> stop{false};
+  std::atomic<uint32_t> woken{0};
+  std::atomic<uint32_t> refused{0};
+  std::vector<std::thread> wakers;
+  for (int i = 0; i < 3; ++i) {
+    wakers.emplace_back([&] {
+      while (!stop) {
+        ++(server.Wake() ? woken : refused);
+        std::this_thread::yield();
+      }
+    });
+  }
+  int failures = 0;
+  for (int round = 0; round < 200; ++round) {
+    if (!server.Listen("127.0.0.1", 0)) {
+      ++failures;
+      break;
+    }
+    // A client of our own, so that sockets are opened and closed around the one the wakers use
+    const TcpTransport client = TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+    if (!client.IsOpen() || server.Poll(1) < 0) {
+      ++failures;
+    }
+    server.Close();
+  }
+  stop = true;
+  for (std::thread &waker : wakers) {
+    waker.join();
+  }
+  EXPECT_EQ(failures, 0);
+  EXPECT_GT(woken, 0U);
+  EXPECT_FALSE(server.Wake());
 }

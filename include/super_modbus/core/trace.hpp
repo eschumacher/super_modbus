@@ -87,11 +87,12 @@ struct ClientCounters {
  * so they count as `bad_frames`; a rising count there means a bad line only on a line with one slave.
  */
 struct ServerCounters {
-  uint32_t requests;   /**< Executed: addressed to this unit, or broadcast writes */
-  uint32_t replies;    /**< Sent, exceptions included */
-  uint32_t exceptions; /**< Requests that were refused with a Modbus exception */
+  uint32_t requests;   /**< Executed or refused: addressed to a unit here, or broadcast writes */
+  uint32_t replies;    /**< Sent, exceptions included, and those given later to requests that were put off */
+  uint32_t exceptions; /**< Requests that were answered with a Modbus exception */
   uint32_t broadcasts; /**< Executed without a reply */
-  uint32_t ignored;    /**< Valid frames for other units, and broadcasts that are not writes */
+  uint32_t ignored;    /**< Valid frames for units that are not here, and broadcasts that are not writes */
+  uint32_t deferred;   /**< Put off by the request function, to be answered later; not among `requests` */
   uint32_t bad_frames; /**< Times received bytes were dropped as no valid frame: failed checksums, noise */
 };
 

@@ -439,6 +439,7 @@ jobs:
         ./build/example_bare_metal
         ./build/example_event_loop
         timeout 30 ./build/example_gateway
+        timeout 30 ./build/example_tcp_units
         timeout 30 ./build/example_loopback
 
     - name: Run the master example against the three TCP server examples

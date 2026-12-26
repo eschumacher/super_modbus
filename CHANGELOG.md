@@ -8,6 +8,35 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **Several units behind one server.** A server answers for any number of unit ids, each with data of its own:
+  what a gateway, a data concentrator or a simulated site has to do on one port or one serial line.
+  - Core: `core::UnitTable<N>` holds up to N units without a heap (`units.Add(1, pump)`), and
+    `ServerSession<Framing>(units)` serves them: a request goes to the unit its frame names, and a serial
+    broadcast is carried out by all of them. `core::UnitMap` is the interface to implement for a lookup of your
+    own, `core::Unit` one device, and `core::ServeAdu()` has an overload that takes a `UnitMap`.
+  - `TcpServer`: a server made with `TcpServer()` gets its units from `AddUnit(unit_id, model)` and
+    `AddUnit(slave)`; `RemoveUnit()` and `Units()` go with them. Units can be added and removed while clients are
+    connected.
+- **Who is asking.** Every client of a `TcpServer` has a number and its address (`TcpClient`).
+  `SetOnDisconnect()` tells who left and why (`TcpDisconnect`), `CurrentClient()` says inside a trace function or
+  a data model whose request is being served, and `Disconnect(id)` ends a client's connection.
+- **A function that is asked about every request** before a unit sees it: `ServerSession::SetOnRequest()` and
+  `TcpServer::SetOnRequest()`. It is told the unit, the function code and the PDU (`TcpServer`: and the client),
+  and returns a `core::RequestDecision`: `Execute()`, `Refuse(exception)`, `Ignore()` or `Later()`. That is where
+  to log who asks for what, to let only some clients write, and to answer for units that are not there.
+- **Replies that are given later.** A request that the function put off with `Later()` is answered when its answer
+  is there, with `ServerSession::EncodeReply()` and `EncodeException()`, or `TcpServer::Reply()` and
+  `ReplyException()`; every other request is served meanwhile. For gateways and anything else that has to ask
+  before it can answer.
+- **`TcpServer::Wake()`** ends the wait of `Poll()` from any thread and, on POSIX systems, from a signal handler,
+  so that a server can wait without a time limit (`Poll(kWaitForever)`) and still be stopped at once, or be handed
+  the answer to a request it put off. A server that listens holds one UDP socket on the loopback address for
+  it; `CanWake()` says whether the system gave it one.
+- `TcpServer::SetOnSend()`: a function that is shown every frame just before it is sent and may change or drop
+  it. It is for tools that test clients against a server that misbehaves.
+- `examples/transports/example_tcp_units.cpp`: two units behind one port, every request printed with the client
+  that sent it, writes for clients on the same machine only, stopped by `Wake()`
+- `ServerCounters::deferred`, `TcpServerStats::disconnected`, `ServeResult::kDeferred`
 - **`examples/platforms/cortex-m`**: the core as a complete firmware for a Cortex-M3 without an operating system or
   a vendor library: the RTU server of `examples/core/example_bare_metal.cpp`, unchanged, with the board's side
   (UART and timer interrupts), start-up code and a linker script. 6.5 kB of flash and 720 bytes of RAM. CI builds
@@ -29,6 +58,18 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Changed
 
+- **`TcpServer::AcceptFunction` takes the client as a `TcpClient`**, not its address and port:
+  `bool Accept(void *context, const TcpClient &client)`. `client.address` and `client.port` are what the two
+  arguments were.
+- **A unit's communication event counter and log** (function codes 11 and 12) are kept per unit, over all clients
+  of a `TcpServer`; they were kept per connection, so that each client saw only its own requests counted.
+- The core's server is larger for being able to do the above, also where it is not used: the Cortex-M3 firmware
+  in `examples/platforms/cortex-m` went from 6464 to 6760 bytes of flash and from 720 to 744 bytes of RAM (its
+  budgets are 7168 and 768).
+- `TcpServer::Close()` is no longer `noexcept`: it calls the function given to `SetOnDisconnect()`.
+- `TcpServer::Poll()` counts the requests its request function put off among those it returns.
+- `examples/transports/example_tcp_server.cpp` waits without a time limit and is woken by its signal handler; it
+  polled every 100 ms to notice Ctrl+C.
 - The macOS job of CI still runs on every change but no longer decides whether "CI Summary" passes: GitHub often
   has no macOS runner free and cancels the job before it starts.
 

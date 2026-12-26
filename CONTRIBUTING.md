@@ -12,6 +12,8 @@ get along with.
    change. A change that makes existing code fail to compile, or behave differently, is marked **Breaking** there,
    with what to use instead.
 5. A pull request against `main`. CI runs on it; the check named "CI Summary" says whether everything passed.
+   The macOS job is not part of it, because GitHub often has no macOS machine free: look at its result when there
+   is one.
 
 ## The rules the library keeps to
 

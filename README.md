@@ -825,7 +825,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and 
 
 **From 1.0 on:** the API changes incompatibly only with a new major version, and what is to be removed is marked deprecated for at least one minor version first. Shared libraries of the same major version can replace each other.
 
-**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, Apple Clang on macOS, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); the core as freestanding C++11 for Cortex-M0 and AVR, and as firmware on an emulated Cortex-M3 that has to stay within a flash and RAM budget; and the library with its TCP server as an ESP-IDF 5.5 component, built for the ESP32-S3 and run on an emulated ESP32. Other compilers may well work; those listed are the ones known to.
+**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); the core as freestanding C++11 for Cortex-M0 and AVR, and as firmware on an emulated Cortex-M3 that has to stay within a flash and RAM budget; and the library with its TCP server as an ESP-IDF 5.5 component, built for the ESP32-S3 and run on an emulated ESP32. It also runs the tests with Apple Clang on macOS whenever GitHub has a macOS machine free, which is not always, so that job does not hold up a change. Other compilers may well work; those listed are the ones known to.
 
 ## Upgrading from 0.2
 

@@ -27,6 +27,11 @@ change the API; the "Changed" and "Removed" sections say how.
 - A test that `TcpServer` turns keepalive on for the connections it accepts, with the times given to
   `SetKeepAlive()`
 
+### Changed
+
+- The macOS job of CI still runs on every change but no longer decides whether "CI Summary" passes: GitHub often
+  has no macOS runner free and cancels the job before it starts.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

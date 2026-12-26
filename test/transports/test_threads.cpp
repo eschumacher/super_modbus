@@ -122,6 +122,7 @@ TEST(Threads, ASlaveWithAMutexIsUpdatedByOtherThreadsWhileItIsServed) {
   TcpSlave slave(1);
   slave.AddInputRegisters({0, 2});
   slave.AddHoldingRegisters({0, 4});
+  (void)slave.SetInputRegister(1, 0xFFFF);  // the pair is whole before the first update too
   std::mutex mutex;
   slave.SetMutex(mutex);
 
@@ -192,6 +193,7 @@ TEST(Threads, ASlaveWithAMutexIsUpdatedByOtherThreadsWhileItIsServed) {
 TEST(Threads, ATcpServerServesASlaveThatOtherThreadsUpdate) {
   TcpSlave slave(1);
   slave.AddInputRegisters({0, 2});
+  (void)slave.SetInputRegister(1, 0xFFFF);  // the pair is whole before the first update too
   std::mutex mutex;
   slave.SetMutex(mutex);
   TcpServer server(slave);

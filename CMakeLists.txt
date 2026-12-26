@@ -157,9 +157,9 @@ if (WIN32)
 else()
     set(SUPER_MODBUS_PC_SYSTEM_LIBS "")
 endif()
-# Relative to where the files are installed, so that the installation can be moved
-file(RELATIVE_PATH SUPER_MODBUS_PC_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
-string(REGEX REPLACE "/$" "" SUPER_MODBUS_PC_PREFIX "${SUPER_MODBUS_PC_PREFIX}")
+# The prefix relative to where the files are installed, so that the installation can be moved: one ".." for each
+# directory of "lib/pkgconfig". (As text: file(RELATIVE_PATH) wants full paths, which look different on Windows.)
+string(REGEX REPLACE "[^/]+" ".." SUPER_MODBUS_PC_PREFIX "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
 foreach (pc ${SUPER_MODBUS_PC_FILES})
     configure_file(cmake/pkgconfig/${pc}.pc.in "${CMAKE_CURRENT_BINARY_DIR}/${pc}.pc" @ONLY)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${pc}.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)

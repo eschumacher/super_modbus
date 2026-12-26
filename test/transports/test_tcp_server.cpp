@@ -345,6 +345,7 @@ TEST(TcpServer, DisconnectsClientsThatSendNothingForTooLong) {
   Served served;
   served.server.SetIdleTimeout(60);
   TcpTransport transport = served.Connect();
+  const auto asked = Clock::now();  // before the request, so the 60 ms cannot have begun earlier
   EXPECT_EQ(Ask(served, transport, ReadRequest(1, 0, 2)), kTwoZeroRegisters);
   EXPECT_EQ(served.server.Clients(), 1U);
 
@@ -354,7 +355,7 @@ TEST(TcpServer, DisconnectsClientsThatSendNothingForTooLong) {
     (void)served.server.Poll(20000);
   }
   EXPECT_EQ(served.server.Clients(), 0U);
-  EXPECT_GE(MsSince(start), 50);
+  EXPECT_GE(MsSince(asked), 60);
   EXPECT_LT(MsSince(start), 5000);
   EXPECT_EQ(served.server.Stats().idle, 1U);
   EXPECT_TRUE(IsDisconnected(served, transport));

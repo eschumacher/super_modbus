@@ -71,8 +71,8 @@ change the API; the "Changed" and "Removed" sections say how.
 - `examples/transports/example_tcp_server.cpp` waits without a time limit and is woken by its signal handler; it
   polled every 100 ms to notice Ctrl+C.
 - **CI no longer builds or tests on macOS.** GitHub rarely had a macOS runner free, and a job that does not run
-  shows as a failure. The macOS code of the transports is unchanged, and the tests last ran and passed there for
-  0.3.0; from here on, macOS is supported as far as somebody has tried it.
+  shows as a failure. The macOS code of the transports is unchanged, and the tests last ran and passed there on
+  the change before this one (`5683c0f`); from here on, macOS is supported as far as somebody has tried it.
 - `ctest` runs the tests named `Threads.*` one at a time, with no other test beside them: they keep several
   processors busy on purpose.
 

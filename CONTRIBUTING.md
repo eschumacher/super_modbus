@@ -5,7 +5,10 @@ get along with.
 
 ## A change needs
 
-1. Tests for what it changes. A fix comes with a test that fails without it.
+1. Tests for what it changes. A fix comes with a test that fails without it. A test does not pass or fail by how
+   fast the machine is: CI runs the tests side by side and under sanitizers, where a thread may get a few
+   milliseconds now and then. Where a test needs another thread to have got somewhere, it waits until it has, with
+   a limit of many seconds that only a real fault reaches.
 2. All tests passing: `ctest --test-dir build --output-on-failure`.
 3. Formatted code: see [Formatting](#formatting).
 4. A line in [CHANGELOG.md](CHANGELOG.md) under the version in progress, if a user of the library would notice the

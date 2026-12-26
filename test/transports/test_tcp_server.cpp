@@ -1134,9 +1134,11 @@ TEST(TcpServerLateReplies, AReplyForAClientThatIsGoneIsNotSent) {
   TcpTransport client = site.Connect();
   EXPECT_EQ(client.Write(ReadRequest(2, 0, 1, 1)), 12);
   EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().deferred == 2; }));
-  EXPECT_FALSE(site.server.Reply(watcher.ids[1], Bytes{}));
-  EXPECT_FALSE(site.server.Reply(watcher.ids[1], Bytes(core::kMaxPduSize + 1, 0x03)));
-  EXPECT_TRUE(site.server.Reply(watcher.ids[1], Bytes{0x03, 2, 0, 1}));
+  ASSERT_EQ(watcher.ids.size(), 2U);
+  const TcpRequestId second = watcher.ids.back();
+  EXPECT_FALSE(site.server.Reply(second, Bytes{}));
+  EXPECT_FALSE(site.server.Reply(second, Bytes(core::kMaxPduSize + 1, 0x03)));
+  EXPECT_TRUE(site.server.Reply(second, Bytes{0x03, 2, 0, 1}));
   EXPECT_EQ(ReadSome(client, 2000), OneRegister(2, 1, 1));
 }
 

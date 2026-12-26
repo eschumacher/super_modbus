@@ -1,0 +1,7 @@
+super-modbus provides CMake targets:
+
+    find_package(super-modbus CONFIG REQUIRED)
+    # One of these; each brings the layers below it along
+    target_link_libraries(main PRIVATE super-modbus::transports)    # everything: + TCP, UDP, serial, TcpServer
+    target_link_libraries(main PRIVATE super-modbus::super-modbus)  # masters and slaves over your own transport
+    target_link_libraries(main PRIVATE super-modbus::core)          # the portable core only (header-only C++11)

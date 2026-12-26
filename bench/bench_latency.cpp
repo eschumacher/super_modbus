@@ -30,12 +30,7 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "super_modbus/core/core.hpp"
-#include "super_modbus/rtu/rtu_master.hpp"
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/tcp/tcp_master.hpp"
-#include "super_modbus/tcp/tcp_slave.hpp"
-#include "super_modbus/transport/tcp_transport.hpp"
+#include "super_modbus/transports.hpp"
 
 namespace {
 
@@ -215,6 +210,48 @@ Result Blocking(const std::string &name, int iterations) {
   return result;
 }
 
+/**
+ * @brief The same read over a TCP connection on this machine, which costs more than the socket pair above, to a
+ *        TcpSlave that serves the one connection or to a TcpServer.
+ */
+Result OverTcp(const std::string &name, int iterations, bool with_server) {
+  supermb::TcpSlave slave(1);
+  slave.AddHoldingRegisters({0, 100});
+  supermb::TcpServer server(slave);
+  supermb::TcpListener listener;
+  if (with_server) {
+    (void)server.Listen("127.0.0.1", 0);
+  } else {
+    listener = supermb::TcpListener("127.0.0.1", 0);
+  }
+  const uint16_t port = with_server ? server.Port() : listener.Port();
+  std::atomic<bool> stop{false};
+  std::thread device([&] {
+    if (with_server) {
+      while (!stop) {
+        (void)server.Poll(50);
+      }
+      return;
+    }
+    supermb::TcpTransport connection = listener.Accept(5000);
+    while (!stop && connection.IsOpen()) {
+      (void)slave.Poll(connection, 50);
+    }
+  });
+  Result result;
+  {
+    supermb::TcpTransport transport = supermb::TcpTransport::Connect("127.0.0.1", port, 5000);
+    supermb::TcpMaster master(transport);
+    result = Measure(name, iterations, [&master] {
+      const auto registers = master.ReadHoldingRegisters(1, 0, kRegisters);
+      return registers.has_value() && registers->size() == kRegisters;
+    });
+  }
+  stop = true;
+  device.join();
+  return result;
+}
+
 Result Core(int iterations) {
   using namespace supermb::core;  // NOLINT(google-build-using-namespace)
 
@@ -274,6 +311,8 @@ int main(int argc, char *argv[]) {
       EventDriven(iterations),
       Blocking<supermb::TcpMaster, supermb::TcpSlave>("TCP master and slave", iterations),
       Blocking<supermb::RtuMaster, supermb::RtuSlave>("RTU master and slave", iterations),
+      OverTcp("over TCP: master and slave", iterations, false),
+      OverTcp("over TCP: master and TcpServer", iterations, true),
       Core(iterations),
   };
 

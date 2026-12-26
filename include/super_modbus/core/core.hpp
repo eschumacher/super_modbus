@@ -17,3 +17,4 @@
 #include "server.hpp"
 #include "status.hpp"
 #include "trace.hpp"
+#include "version.hpp"

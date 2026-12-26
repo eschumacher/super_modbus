@@ -5,8 +5,9 @@ The library's own master and slave agree with each other by construction: they s
 them against somebody else's reading of the specification, in both directions and over TCP and RTU:
 
   1. example_master (TcpMaster)        ->  pymodbus TCP server
-  2. pymodbus TCP client               ->  example_slave (TcpSlave) and example_tcp_server (the core alone)
-  3. raw sockets                       ->  example_tcp_server: split, pipelined and concurrent requests
+  2. pymodbus TCP client               ->  example_slave (TcpSlave), example_tcp_server (TcpServer) and
+                                           example_core_tcp_server (the core alone)
+  3. raw sockets                       ->  both of those servers: split, pipelined and concurrent requests
   4. example_master (RtuMaster)        ->  pymodbus RTU server, over a pseudo-terminal pair
   5. pymodbus RTU client               ->  testable_slave (RtuSlave), over a pseudo-terminal pair
   6. pymodbus TCP clients              ->  example_gateway  ->  testable_slave on the pseudo-terminal pair
@@ -194,7 +195,8 @@ def identification(client, unit, what, expected):
 
 def pymodbus_against_tcp_servers():
     print("\n2. pymodbus client against the library's TCP servers")
-    for program, what in (("example_slave", "TcpSlave"), ("example_tcp_server", "core")):
+    for program, what in (("example_slave", "TcpSlave"), ("example_tcp_server", "TcpServer core"),
+                          ("example_core_tcp_server", "core")):
         port = free_port()
         server = start(os.path.join(BUILD, program), str(port))
         if not wait_for_port(port):
@@ -217,7 +219,7 @@ def pymodbus_against_tcp_servers():
         else:
             response = client.read_device_information(read_code=1, object_id=0, device_id=1)
             check(f"{what}: no identification gives exception 1", response.isError() and response.exception_code == 1)
-        # Both servers are set up to answer whatever unit id the client uses, 0 and 255 included
+        # All of them are set up to answer whatever unit id the client uses, 0 and 255 included
         for unit in (0, 255, 17):
             response = client.read_holding_registers(5, count=1, device_id=unit)
             check(f"{what}: unit id {unit} is answered", not response.isError() and response.registers == [0x12EF])
@@ -239,12 +241,17 @@ def receive(connection, count):
     return data
 
 
-def raw_tcp_against_core_server():
-    print("\n3. Raw TCP against example_tcp_server: what a stream can do to requests")
+def raw_tcp_against_servers():
+    for program in ("example_tcp_server", "example_core_tcp_server"):
+        raw_tcp_against(program)
+
+
+def raw_tcp_against(program):
+    print(f"\n3. Raw TCP against {program}: what a stream can do to requests")
     port = free_port()
-    server = start(os.path.join(BUILD, "example_tcp_server"), str(port))
+    server = start(os.path.join(BUILD, program), str(port))
     if not wait_for_port(port):
-        check("example_tcp_server started", False)
+        check(f"{program} started", False)
         stop(server)
         return
 
@@ -428,7 +435,7 @@ def main():
             print(f"{os.path.join(BUILD, program)} not found: build the examples first (cmake -DBUILD_EXAMPLES=ON)")
             return 2
     try:
-        for part in (master_against_pymodbus_tcp, pymodbus_against_tcp_servers, raw_tcp_against_core_server,
+        for part in (master_against_pymodbus_tcp, pymodbus_against_tcp_servers, raw_tcp_against_servers,
                      master_against_pymodbus_rtu, pymodbus_against_rtu_slave, pymodbus_through_the_gateway):
             try:
                 part()

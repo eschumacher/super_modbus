@@ -149,7 +149,7 @@ fi
 if [ "$RUN_CLANG_TIDY" = true ]; then
   echo -e "${BLUE}=== 8. clang-tidy (optional) ===${NC}"
   cd "$ROOT_DIR/build"
-  TIDY_INCLUDE="-I../include/super_modbus"
+  TIDY_INCLUDE="-I../include -I../src"
   TIDY_FAIL=0
   for f in $(find ../src ../include ../test -type f \( -name "*.cpp" -o -name "*.hpp" \) 2>/dev/null); do
     if ! clang-tidy "$f" -p . -- -std=c++17 $TIDY_INCLUDE 2>/dev/null; then

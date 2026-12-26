@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/@SUPER_MODBUS_PC_PREFIX@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+
+Name: super-modbus
+Description: Modbus masters and slaves for RTU, ASCII and TCP over any byte transport (C++17)
+URL: https://github.com/eschumacher/super_modbus
+Version: @PROJECT_VERSION@
+Requires: super-modbus-core = @PROJECT_VERSION@
+Libs: -L${libdir} -lsuper-modbus
+Cflags: -I${includedir}

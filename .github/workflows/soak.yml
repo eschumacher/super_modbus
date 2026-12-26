@@ -1,0 +1,57 @@
+name: Soak
+
+# Runs tools/soak for a long time: many clients, clients that misbehave and a device that keeps restarting, all at
+# once. It fails on a wrong answer, a request lost without a cause, counters that do not add up, descriptors left
+# open or memory that keeps growing. CI runs the same program for half a minute on every change; this is the long
+# run, once a week and on request (Actions > Soak > Run workflow).
+
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each of the three runs lasts, in minutes
+        default: '20'
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Soak (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release build
+            build_type: Release
+            flags: ''
+          - name: address and undefined-behaviour sanitizers
+            build_type: Debug
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g -O1
+          - name: thread sanitizer
+            build_type: Debug
+            flags: -fsanitize=thread -fno-omit-frame-pointer -g -O1
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+        # ThreadSanitizer cannot place its shadow memory when the kernel randomises addresses over more bits
+        sudo sysctl vm.mmap_rnd_bits=28
+
+    - name: Build
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBUILD_TESTS=OFF \
+          -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}"
+        cmake --build build -j$(nproc) --target soak
+
+    - name: Soak
+      env:
+        MINUTES: ${{ inputs.minutes || '20' }}
+      run: ./build/soak $((MINUTES * 60)) 16

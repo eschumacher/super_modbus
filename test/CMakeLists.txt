@@ -17,19 +17,19 @@ endforeach()
 
 add_executable(super_modbus_tests
     test_gtest.cpp
-    common/test_byte_helpers.cpp
-    common/test_common_utilities.cpp
-    common/test_crc16.cpp
-    common/test_master.cpp
-    common/test_slave.cpp
-    common/test_trace.cpp
+    blocking/test_byte_helpers.cpp
+    blocking/test_common_utilities.cpp
+    blocking/test_crc16.cpp
+    blocking/test_master.cpp
+    blocking/test_slave.cpp
+    blocking/test_trace.cpp
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_client.cpp
     core/test_core_event_client.cpp
-    transport/test_facade_io.cpp
-    transport/test_memory_transport.cpp
-    transport/test_waiting.cpp
+    blocking/test_facade_io.cpp
+    blocking/test_memory_transport.cpp
+    blocking/test_waiting.cpp
 )
 # The target cannot be called run_tests: Visual Studio generators have a built-in RUN_TESTS target, and names differing
 # only in case collide there. The program keeps its name.
@@ -53,15 +53,19 @@ endif()
 
 target_link_libraries(super_modbus_tests PRIVATE
   gtest_main
-  ${PROJECT_NAME}-lib
+  ${PROJECT_NAME}
 )
 
 # The transports for real sockets and serial ports, where there are any
 if (SUPER_MODBUS_HAS_TRANSPORTS)
     find_package(Threads REQUIRED)
-    target_sources(super_modbus_tests PRIVATE transport/test_os_transports.cpp)
+    target_sources(super_modbus_tests PRIVATE
+        transports/test_os_transports.cpp
+        transports/test_tcp_server.cpp
+        transports/test_threads.cpp
+    )
     # For the internal header with the RS-485 switching sequence, which is tested against a recorded line
-    target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/transport)
+    target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/transports)
     target_link_libraries(super_modbus_tests PRIVATE ${PROJECT_NAME}-transports Threads::Threads)
 endif()
 
@@ -73,7 +77,7 @@ gtest_discover_tests(super_modbus_tests)
 foreach (fuzz_target fuzz_server fuzz_parsers fuzz_event_client fuzz_blocking)
     add_executable(replay_${fuzz_target}
         ${PROJECT_SOURCE_DIR}/fuzz/${fuzz_target}.cpp ${PROJECT_SOURCE_DIR}/fuzz/replay_main.cpp)
-    target_link_libraries(replay_${fuzz_target} PRIVATE ${PROJECT_NAME}-lib)
+    target_link_libraries(replay_${fuzz_target} PRIVATE ${PROJECT_NAME})
     add_test(NAME FuzzCorpus.${fuzz_target}
         COMMAND replay_${fuzz_target} ${PROJECT_SOURCE_DIR}/fuzz/corpus/${fuzz_target})
 endforeach()
@@ -81,9 +85,9 @@ endforeach()
 option(COVERAGE "Enable coverage reporting" OFF)
 if (COVERAGE)
     # Only add coverage flags when coverage is explicitly enabled
-    target_compile_options(super_modbus_tests PRIVATE --coverage -O0)
+    target_compile_options(super_modbus_tests PRIVATE --coverage -fprofile-update=atomic -O0)
     target_link_libraries(super_modbus_tests PRIVATE --coverage)
-    add_custom_target(coverage-clean ${PROJECT_NAME}-lib PRE_BUILD COMMAND find ${CMAKE_BINARY_DIR} -type f -name '*.gcda' -exec rm {} +)
+    add_custom_target(coverage-clean ${PROJECT_NAME} PRE_BUILD COMMAND find ${CMAKE_BINARY_DIR} -type f -name '*.gcda' -exec rm {} +)
 
     include(AddCoverage)
     # Only add coverage for super_modbus_tests - library coverage is produced when tests run

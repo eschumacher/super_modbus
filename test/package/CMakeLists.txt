@@ -11,14 +11,14 @@ else()
 endif()
 
 add_executable(use_lib use_lib.cpp)
-target_link_libraries(use_lib PRIVATE super-modbus::super-modbus-lib)
+target_link_libraries(use_lib PRIVATE super-modbus::super-modbus)
 
 add_executable(use_core use_core.cpp)
-target_link_libraries(use_core PRIVATE super-modbus::super-modbus-core)
+target_link_libraries(use_core PRIVATE super-modbus::core)
 set_target_properties(use_core PROPERTIES CXX_STANDARD 11)
 
 # The TCP, UDP and serial transports exist where the operating system has them
-if (TARGET super-modbus::super-modbus-transports)
+if (TARGET super-modbus::transports)
     add_executable(use_transports use_transports.cpp)
-    target_link_libraries(use_transports PRIVATE super-modbus::super-modbus-transports)
+    target_link_libraries(use_transports PRIVATE super-modbus::transports)
 endif()

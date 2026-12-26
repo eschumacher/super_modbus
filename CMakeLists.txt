@@ -30,63 +30,78 @@ function(super_modbus_warnings target)
 endfunction()
 
 ###############################
-# super-modbus-core
+# The three layers
 ###############################
+# Each layer builds on the one before it, and each is a target of its own:
+#
+#   super-modbus::core           include/super_modbus/core         all of Modbus, without I/O: header-only C++11
+#   super-modbus::super-modbus   include/super_modbus/blocking     masters and slaves over any ByteTransport
+#   super-modbus::transports     include/super_modbus/transports   sockets, serial ports and a TCP server
+#
+# Static libraries unless BUILD_SHARED_LIBS is on.
+
+# Shared libraries carry the version; before 1.0 a new minor version may change the ABI
+if (PROJECT_VERSION_MAJOR EQUAL 0)
+    set(SUPER_MODBUS_SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+else()
+    set(SUPER_MODBUS_SOVERSION "${PROJECT_VERSION_MAJOR}")
+endif()
+
 # Portable core: header-only C++11 with no dependencies, usable on its own (e.g. on a microcontroller)
 add_library(${PROJECT_NAME}-core INTERFACE)
-add_library(${PROJECT_NAME}::${PROJECT_NAME}-core ALIAS ${PROJECT_NAME}-core)
+add_library(${PROJECT_NAME}::core ALIAS ${PROJECT_NAME}-core)
+set_target_properties(${PROJECT_NAME}-core PROPERTIES EXPORT_NAME core)
 target_compile_features(${PROJECT_NAME}-core INTERFACE cxx_std_11)
 target_include_directories(${PROJECT_NAME}-core
     INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-###############################
-# super-modbus-lib
-###############################
-add_library(${PROJECT_NAME}-lib
-    STATIC
-    src/common/master_base.cpp
-    src/common/register_bank.cpp
-    src/common/slave_base.cpp
-    src/common/trace_printer.cpp
-    src/transport/polling_transport.cpp
+# Blocking masters and slaves (C++17), over a transport of yours or one of those below
+add_library(${PROJECT_NAME}
+    src/blocking/master.cpp
+    src/blocking/polling_transport.cpp
+    src/blocking/register_bank.cpp
+    src/blocking/slave.cpp
+    src/blocking/trace_printer.cpp
 )
-
-add_library(${PROJECT_NAME}::${PROJECT_NAME}-lib ALIAS ${PROJECT_NAME}-lib)
-target_compile_features(${PROJECT_NAME}-lib PUBLIC cxx_std_17)
-target_link_libraries(${PROJECT_NAME}-lib PUBLIC ${PROJECT_NAME}-core)
-
-target_include_directories(${PROJECT_NAME}-lib
-    PRIVATE
-    include/super_modbus/
-    src/
+add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+set_target_properties(${PROJECT_NAME} PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${SUPER_MODBUS_SOVERSION}
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
-super_modbus_warnings(${PROJECT_NAME}-lib)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+target_link_libraries(${PROJECT_NAME} PUBLIC ${PROJECT_NAME}-core)
+target_include_directories(${PROJECT_NAME} PRIVATE src/)
+super_modbus_warnings(${PROJECT_NAME})
 
-###############################
-# super-modbus-transports
-###############################
-# TCP, UDP and serial-port transports for the systems that have them. They are a library of their own so that
-# the Modbus classes above stay free of any operating system.
+# TCP, UDP and serial-port transports and the TCP server, for the systems that have sockets and serial ports. A
+# library of their own, so that the layers above stay free of any operating system.
 option(SUPER_MODBUS_TRANSPORTS "Build the TCP, UDP and serial transports (Linux, macOS, BSD, Windows)" ON)
-set(SUPER_MODBUS_INSTALL_TARGETS ${PROJECT_NAME}-lib ${PROJECT_NAME}-core)
+set(SUPER_MODBUS_INSTALL_TARGETS ${PROJECT_NAME} ${PROJECT_NAME}-core)
 if (SUPER_MODBUS_TRANSPORTS AND (WIN32 OR UNIX))
     add_library(${PROJECT_NAME}-transports
-        STATIC
-        src/transport/os_socket.cpp
-        src/transport/tcp_transport.cpp
-        src/transport/udp_transport.cpp
+        src/transports/os_socket.cpp
+        src/transports/tcp_server.cpp
+        src/transports/tcp_transport.cpp
+        src/transports/udp_transport.cpp
     )
     if (WIN32)
-        target_sources(${PROJECT_NAME}-transports PRIVATE src/transport/serial_windows.cpp)
+        target_sources(${PROJECT_NAME}-transports PRIVATE src/transports/serial_windows.cpp)
         target_link_libraries(${PROJECT_NAME}-transports PUBLIC ws2_32)
     else()
-        target_sources(${PROJECT_NAME}-transports PRIVATE src/transport/serial_posix.cpp)
+        target_sources(${PROJECT_NAME}-transports PRIVATE src/transports/serial_posix.cpp)
     endif()
-    add_library(${PROJECT_NAME}::${PROJECT_NAME}-transports ALIAS ${PROJECT_NAME}-transports)
-    target_link_libraries(${PROJECT_NAME}-transports PUBLIC ${PROJECT_NAME}-lib)
+    add_library(${PROJECT_NAME}::transports ALIAS ${PROJECT_NAME}-transports)
+    set_target_properties(${PROJECT_NAME}-transports PROPERTIES
+        EXPORT_NAME transports
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${SUPER_MODBUS_SOVERSION}
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+    target_link_libraries(${PROJECT_NAME}-transports PUBLIC ${PROJECT_NAME})
     target_include_directories(${PROJECT_NAME}-transports PRIVATE src/)
     super_modbus_warnings(${PROJECT_NAME}-transports)
     list(APPEND SUPER_MODBUS_INSTALL_TARGETS ${PROJECT_NAME}-transports)
@@ -132,54 +147,64 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/super-modbus
 )
 
+# For pkg-config, one file per layer: `pkg-config --cflags --libs super-modbus-transports` and the like
+set(SUPER_MODBUS_PC_FILES super-modbus-core super-modbus)
+if (SUPER_MODBUS_HAS_TRANSPORTS)
+    list(APPEND SUPER_MODBUS_PC_FILES super-modbus-transports)
+endif()
+if (WIN32)
+    set(SUPER_MODBUS_PC_SYSTEM_LIBS "-lws2_32")
+else()
+    set(SUPER_MODBUS_PC_SYSTEM_LIBS "")
+endif()
+# Relative to where the files are installed, so that the installation can be moved
+file(RELATIVE_PATH SUPER_MODBUS_PC_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+string(REGEX REPLACE "/$" "" SUPER_MODBUS_PC_PREFIX "${SUPER_MODBUS_PC_PREFIX}")
+foreach (pc ${SUPER_MODBUS_PC_FILES})
+    configure_file(cmake/pkgconfig/${pc}.pc.in "${CMAKE_CURRENT_BINARY_DIR}/${pc}.pc" @ONLY)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${pc}.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+endforeach()
+
 ###################################
 # Examples
 ###################################
-option(BUILD_EXAMPLES "Build example programs" ${SUPER_MODBUS_TOP_LEVEL})
+# One directory per layer, and tools/ for the programs that the test scripts run against other Modbus software
+option(BUILD_EXAMPLES "Build the example programs and the test tools" ${SUPER_MODBUS_TOP_LEVEL})
 if (BUILD_EXAMPLES)
-    # Uses only the portable core, built the way a small embedded target would build it
-    add_executable(example_core examples/example_core.cpp)
-    target_link_libraries(example_core PRIVATE ${PROJECT_NAME}-core)
-    set_target_properties(example_core PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
-    super_modbus_warnings(example_core)
+    # examples/core: only the portable core, built the way a small embedded target would build it
+    set(SUPER_MODBUS_CORE_EXAMPLES example_core example_bare_metal)
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # These two run their own poll() loop around the core, to show how that is done
+        list(APPEND SUPER_MODBUS_CORE_EXAMPLES example_event_loop example_core_tcp_server)
+    endif()
+    foreach (example ${SUPER_MODBUS_CORE_EXAMPLES})
+        add_executable(${example} examples/core/${example}.cpp)
+        target_link_libraries(${example} PRIVATE ${PROJECT_NAME}-core)
+        set_target_properties(${example} PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+        super_modbus_warnings(${example})
+    endforeach()
 
-    # The same core in the shape it takes on a microcontroller: interrupts, a tick counter and a main loop
-    add_executable(example_bare_metal examples/example_bare_metal.cpp)
-    target_link_libraries(example_bare_metal PRIVATE ${PROJECT_NAME}-core)
-    set_target_properties(example_bare_metal PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
-    super_modbus_warnings(example_bare_metal)
-
-    add_executable(example_loopback examples/example_master_slave_loopback.cpp)
-    target_link_libraries(example_loopback PRIVATE ${PROJECT_NAME}-lib)
+    # examples/blocking: masters and slaves over a transport that is not the library's
+    add_executable(example_loopback examples/blocking/example_master_slave_loopback.cpp)
+    target_link_libraries(example_loopback PRIVATE ${PROJECT_NAME})
     super_modbus_warnings(example_loopback)
 
-    # These two run their own poll() loop around the core, to show how that is done
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(example_event_loop examples/example_event_loop.cpp)
-        target_link_libraries(example_event_loop PRIVATE ${PROJECT_NAME}-core)
-        set_target_properties(example_event_loop PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
-        super_modbus_warnings(example_event_loop)
-
-        add_executable(example_tcp_server examples/example_tcp_server.cpp)
-        target_link_libraries(example_tcp_server PRIVATE ${PROJECT_NAME}-core)
-        set_target_properties(example_tcp_server PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
-        super_modbus_warnings(example_tcp_server)
-    endif()
-
-    # An event loop around the core again, with the library's transports for the sockets and the serial port
-    if (SUPER_MODBUS_HAS_TRANSPORTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(example_gateway examples/example_gateway.cpp)
-        target_link_libraries(example_gateway PRIVATE ${PROJECT_NAME}-transports)
-        super_modbus_warnings(example_gateway)
-    endif()
-
-    # The blocking classes over the library's own TCP and serial transports
     if (SUPER_MODBUS_HAS_TRANSPORTS)
-        foreach (example example_master example_slave testable_slave testable_tcp_slave example_virtual_port_test
-                         test_master_comprehensive)
-            add_executable(${example} examples/${example}.cpp)
+        # examples/transports: complete programs on the library's own sockets and serial ports
+        set(SUPER_MODBUS_TRANSPORT_EXAMPLES example_master example_slave example_tcp_server)
+        if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            list(APPEND SUPER_MODBUS_TRANSPORT_EXAMPLES example_gateway)  # shows itself on a pseudo-terminal
+        endif()
+        foreach (example ${SUPER_MODBUS_TRANSPORT_EXAMPLES})
+            add_executable(${example} examples/transports/${example}.cpp)
             target_link_libraries(${example} PRIVATE ${PROJECT_NAME}-transports)
             super_modbus_warnings(${example})
+        endforeach()
+
+        foreach (tool testable_slave testable_tcp_slave example_virtual_port_test test_master_comprehensive soak)
+            add_executable(${tool} tools/${tool}.cpp)
+            target_link_libraries(${tool} PRIVATE ${PROJECT_NAME}-transports)
+            super_modbus_warnings(${tool})
         endforeach()
     endif()
 endif()
@@ -196,8 +221,10 @@ if (BUILD_TESTS)
 
     # Only add coverage flags when coverage is explicitly enabled
     if (COVERAGE)
-        target_compile_options(${PROJECT_NAME}-lib PRIVATE --coverage -O0)
-        target_link_libraries(${PROJECT_NAME}-lib PRIVATE --coverage)
+        # Counted atomically: tests run library code in several threads at once, and counts that lose updates make
+        # the report tools give up
+        target_compile_options(${PROJECT_NAME} PRIVATE --coverage -fprofile-update=atomic -O0)
+        target_link_libraries(${PROJECT_NAME} PRIVATE --coverage)
     endif()
 endif()
 

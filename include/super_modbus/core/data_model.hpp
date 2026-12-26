@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../common/exception_code.hpp"
+#include "exception_code.hpp"
 #include "span.hpp"
 #include "views.hpp"
 

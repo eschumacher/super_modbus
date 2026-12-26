@@ -47,12 +47,11 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 ## Step 3: Serial Transport
 
 Nothing to write: `testable_slave` opens the port with the library's `supermb::SerialTransport`
-(`super_modbus/transport/serial_transport.hpp`), which works on Linux, macOS and Windows (`COM3`). It uses 8 data bits,
+(`super_modbus/transports.hpp`), which works on Linux, macOS and Windows (`COM3`). It uses 8 data bits,
 even parity and 1 stop bit unless told otherwise:
 
 ```cpp
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/transport/serial_transport.hpp"
+#include "super_modbus/transports.hpp"
 
 supermb::SerialTransport port("/dev/ttyUSB0", 9600);              // 8E1
 supermb::SerialTransport other("COM3", 19200, 'N', 8, 2);         // 8N2

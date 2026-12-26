@@ -701,23 +701,6 @@ jobs:
     - name: Run tests
       run: ctest --test-dir build -C Debug --output-on-failure
 
-  # Apple Clang on macOS. Not one of the jobs the CI summary waits for: GitHub often has no macOS runner free, and
-  # then cancels the job before it starts. It runs when there is one, and its result shows next to the others.
-  macos:
-    name: Build & Test (macos-latest)
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Configure CMake
-      run: cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
-
-    - name: Build
-      run: cmake --build build --config Debug --parallel 4
-
-    - name: Run tests
-      run: ctest --test-dir build -C Debug --output-on-failure
-
   # A second Windows compiler, cross-compiling from Linux: the library, its transports and the examples
   mingw:
     name: Cross-compile for Windows (MinGW-w64)
@@ -1033,7 +1016,6 @@ jobs:
         NEEDS: ${{ toJSON(needs) }}
       run: |
         # One check that says whether everything passed: suitable as the only required check of a branch
-        # (everything but the macOS job, which is left out of `needs` on purpose: see there)
         echo "## CI Summary" >> $GITHUB_STEP_SUMMARY
         echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
         echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY

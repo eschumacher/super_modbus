@@ -26,7 +26,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: over 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows, macOS and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: over 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
 
 ## Three layers: use as much as you need
 
@@ -283,7 +283,7 @@ while (running) {
 }
 ```
 
-All of them wait for bytes in the operating system (`poll`, `select`, serial port timeouts), so nothing sleeps and a reply is seen the moment it arrives. Sockets have `TCP_NODELAY` set and never raise `SIGPIPE`. `Handle()` gives you the socket for your own event loop. They are tested against the real operating system on Linux, macOS and Windows in CI, with one exception: CI has no serial ports on Windows, so `SerialTransport` is only compiled there, not run.
+All of them wait for bytes in the operating system (`poll`, `select`, serial port timeouts), so nothing sleeps and a reply is seen the moment it arrives. Sockets have `TCP_NODELAY` set and never raise `SIGPIPE`. `Handle()` gives you the socket for your own event loop. They are tested against the real operating system on Linux and Windows in CI, with one exception: CI has no serial ports on Windows, so `SerialTransport` is only compiled there, not run. On macOS they use the same code as on Linux, apart from a few lines; CI does not build or run them there (see [Versions and stability](#versions-and-stability)).
 
 The loop above serves one client at a time. For many at once, use `TcpServer`:
 
@@ -620,7 +620,7 @@ The test suite has over 500 tests and runs in a few seconds:
 - `test/transports/test_threads.cpp`: what this file says about threads, with real threads; under ThreadSanitizer (a CI job) any access the rules do not cover fails the test
 - `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
 
-CI runs the suite with GCC and Clang, with the address, undefined-behaviour and thread sanitizers and Valgrind, on Windows and macOS, and on s390x under QEMU. The last is a big-endian machine: registers are big-endian on the wire, so a byte-order mistake can go unnoticed on the little-endian machines everything else runs on. To do the same locally:
+CI runs the suite with GCC and Clang, with the address, undefined-behaviour and thread sanitizers and Valgrind, on Windows, and on s390x under QEMU. The last is a big-endian machine: registers are big-endian on the wire, so a byte-order mistake can go unnoticed on the little-endian machines everything else runs on. To do the same locally:
 
 ```bash
 sudo apt-get install g++-s390x-linux-gnu qemu-user
@@ -900,7 +900,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and 
 
 **From 1.0 on:** the API changes incompatibly only with a new major version, and what is to be removed is marked deprecated for at least one minor version first. Shared libraries of the same major version can replace each other.
 
-**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); the core as freestanding C++11 for Cortex-M0 and AVR, and as firmware on an emulated Cortex-M3 that has to stay within a flash and RAM budget; and the library with its TCP server as an ESP-IDF 5.5 component, built for the ESP32-S3 and run on an emulated ESP32. It also runs the tests with Apple Clang on macOS whenever GitHub has a macOS machine free, which is not always, so that job does not hold up a change. Other compilers may well work; those listed are the ones known to.
+**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); the core as freestanding C++11 for Cortex-M0 and AVR, and as firmware on an emulated Cortex-M3 that has to stay within a flash and RAM budget; and the library with its TCP server as an ESP-IDF 5.5 component, built for the ESP32-S3 and run on an emulated ESP32. macOS is not among them: CI ran the tests there with Apple Clang up to 0.3.0, where they passed, and no longer does, because GitHub rarely had a macOS machine free. The macOS code is still there and nothing is known to be wrong with it; it is just not checked on every change. Other compilers may well work; those listed are the ones known to.
 
 ## Upgrading from 0.2
 

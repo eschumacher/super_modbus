@@ -6,8 +6,8 @@ Please report it privately, not in a public issue: on the repository's **Securit
 vulnerability**. Say what you found, which version, and how to reproduce it; an input that triggers it is the most
 useful thing you can send.
 
-You should get an answer within a week. A confirmed fault is fixed in a new patch version, and the changelog and
-the advisory name whoever reported it, unless they would rather not be named.
+Every report is read and answered. A confirmed fault is fixed in a new patch version, and the changelog and the
+advisory name whoever reported it, unless they would rather not be named.
 
 ## Supported versions
 

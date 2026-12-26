@@ -1440,3 +1440,221 @@ TEST(TcpServerClients, AServerThatIsDestroyedTellsNothing) {
   std::array<uint8_t, 16> piece{};
   EXPECT_LT(client.Read(core::ByteSpan(piece.data(), piece.size()), 2000), 0) << "but its clients are disconnected";
 }
+
+// --- RTU over TCP
+// -----------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** @brief An RTU frame: the unit id, the PDU, and the CRC that ends it. */
+Bytes RtuFrame(uint8_t unit, const Bytes &pdu) {
+  Bytes frame{unit};
+  frame.insert(frame.end(), pdu.begin(), pdu.end());
+  const uint16_t crc = core::Crc16(core::ByteView(frame.data(), frame.size()));
+  frame.push_back(static_cast<uint8_t>(crc & 0xFF));
+  frame.push_back(static_cast<uint8_t>(crc >> 8));
+  return frame;
+}
+
+/** @brief "Read one holding register from address 0", and the answer of a unit whose register holds `value`. */
+Bytes RtuRead(uint8_t unit) {
+  return RtuFrame(unit, {0x03, 0, 0, 0, 1});
+}
+Bytes RtuOneRegister(uint8_t unit, uint16_t value) {
+  return RtuFrame(unit, {0x03, 2, static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)});
+}
+
+/** @brief A pump and a tank behind one address, as units 1 and 2, speaking RTU over TCP. */
+struct TwoRtuUnits {
+  TwoRtuUnits() {
+    server.SetFraming(TcpFraming::kRtu);
+    EXPECT_TRUE(server.AddUnit(1, pump));
+    EXPECT_TRUE(server.AddUnit(2, tank));
+    EXPECT_TRUE(server.Listen("127.0.0.1", 0));
+  }
+  [[nodiscard]] TcpTransport Connect() const { return TcpTransport::Connect("127.0.0.1", server.Port(), 5000); }
+
+  Registers pump{0x1111};
+  Registers tank{0x2222};
+  TcpServer server;
+};
+
+/** @brief Serve until `size` bytes have come back, or for 10 s. */
+Bytes Collect(TcpServer &server, TcpTransport &transport, size_t size) {
+  Bytes response;
+  (void)PollUntil(server, [&] {
+    const Bytes piece = ReadSome(transport, 0);
+    response.insert(response.end(), piece.begin(), piece.end());
+    return response.size() >= size;
+  });
+  return response;
+}
+
+}  // namespace
+
+TEST(TcpServerRtu, SpeaksModbusTcpUnlessToldOtherwise) {
+  TcpServer server;
+  EXPECT_EQ(server.GetFraming(), TcpFraming::kMbap);
+  server.SetFraming(TcpFraming::kRtu);
+  EXPECT_EQ(server.GetFraming(), TcpFraming::kRtu);
+}
+
+TEST(TcpServerRtu, ServesAnRtuMasterOverTcp) {
+  TcpSlave slave(7);
+  slave.AddHoldingRegisters({0, 200});
+  TcpServer server(slave);
+  server.SetFraming(TcpFraming::kRtu);
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+
+  std::atomic<bool> finished{false};
+  bool written = false;
+  std::vector<uint16_t> read;
+  Status unmapped = Status::kOk;
+  std::thread client([&] {
+    TcpTransport transport = TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+    RtuMaster master(transport);
+    const std::vector<uint16_t> values_to_write{111, 222, 333};
+    written = static_cast<bool>(master.WriteMultipleRegisters(7, 10, values_to_write));
+    const auto values = master.ReadHoldingRegisters(7, 10, 3);
+    if (values) {
+      read = *values;
+    }
+    unmapped = master.ReadHoldingRegisters(7, 5000, 1).status();
+    finished = true;
+  });
+  EXPECT_TRUE(PollUntil(server, [&] { return finished.load(); }));
+  client.join();
+  EXPECT_TRUE(written);
+  EXPECT_EQ(read, (std::vector<uint16_t>{111, 222, 333}));
+  EXPECT_EQ(unmapped, Status::kException);
+  EXPECT_EQ(slave.GetHoldingRegister(11), 222);
+
+  const core::ServerCounters counters = server.Counters();
+  EXPECT_EQ(counters.requests, 3U);
+  EXPECT_EQ(counters.replies, 3U);
+  EXPECT_EQ(counters.exceptions, 1U);
+  EXPECT_EQ(counters.bad_frames, 0U);
+}
+
+TEST(TcpServerRtu, EachUnitAnswersToItsOwnIdAndNobodyToAnother) {
+  TwoRtuUnits site;
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AskServer(site.server, client, RtuRead(1)), RtuOneRegister(1, 0x1111));
+  EXPECT_EQ(AskServer(site.server, client, RtuRead(2)), RtuOneRegister(2, 0x2222));
+
+  // Unit 3 is not here, and 255 means nothing on a line: no answer, and the next request is served as usual
+  for (const uint8_t unit : {uint8_t{3}, uint8_t{255}}) {
+    const uint32_t ignored = site.server.Counters().ignored;
+    EXPECT_EQ(client.Write(RtuRead(unit)), 8);
+    EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().ignored == ignored + 1; }));
+    EXPECT_TRUE(ReadSome(client, 0).empty());
+  }
+  EXPECT_EQ(AskServer(site.server, client, RtuRead(2)), RtuOneRegister(2, 0x2222));
+}
+
+TEST(TcpServerRtu, ABroadcastIsCarriedOutByEveryUnitAndAnsweredByNone) {
+  TwoRtuUnits site;
+  TcpTransport client = site.Connect();
+  const Bytes write = RtuFrame(0, {0x06, 0, 5, 0x12, 0x34});
+  EXPECT_EQ(client.Write(write), static_cast<int>(write.size()));
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().broadcasts == 1; }));
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(site.pump.values[5], 0x1234);
+  EXPECT_EQ(site.tank.values[5], 0x1234);
+}
+
+TEST(TcpServerRtu, FramesAreFoundHoweverTheBytesArrive) {
+  TwoRtuUnits site;
+  TcpTransport client = site.Connect();
+
+  // Two requests in one piece
+  Bytes both = RtuRead(1);
+  const Bytes second = RtuRead(2);
+  both.insert(both.end(), second.begin(), second.end());
+  EXPECT_EQ(client.Write(both), static_cast<int>(both.size()));
+  Bytes expected = RtuOneRegister(1, 0x1111);
+  const Bytes second_reply = RtuOneRegister(2, 0x2222);
+  expected.insert(expected.end(), second_reply.begin(), second_reply.end());
+  EXPECT_EQ(Collect(site.server, client, expected.size()), expected);
+
+  // One request in three pieces, with the server looking in between
+  const Bytes request = RtuRead(2);
+  EXPECT_EQ(client.Write(Bytes(request.begin(), request.begin() + 1)), 1);
+  for (int i = 0; i < 5; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_EQ(client.Write(Bytes(request.begin() + 1, request.begin() + 5)), 4);
+  for (int i = 0; i < 5; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(AskServer(site.server, client, Bytes(request.begin() + 5, request.end())), second_reply);
+}
+
+TEST(TcpServerRtu, WhatIsNotAFrameIsSkippedAndNoReasonToDisconnect) {
+  TwoRtuUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  TcpTransport client = site.Connect();
+
+  // A request whose CRC is wrong, then a good one
+  Bytes damaged = RtuRead(1);
+  damaged.back() ^= 0xFF;
+  const Bytes good = RtuRead(2);
+  damaged.insert(damaged.end(), good.begin(), good.end());
+  EXPECT_EQ(AskServer(site.server, client, damaged), RtuOneRegister(2, 0x2222));
+  EXPECT_GE(site.server.Counters().bad_frames, 1U);
+  EXPECT_EQ(site.server.Counters().requests, 1U);
+
+  // What a Modbus TCP master would send is not RTU either, and the connection stays
+  EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 1)), 12);
+  for (int i = 0; i < 10; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_EQ(site.server.Clients(), 1U);
+  EXPECT_TRUE(watcher.gone.empty());
+  EXPECT_EQ(site.server.Stats().not_modbus, 0U);
+}
+
+TEST(TcpServerRtu, TheRequestFunctionIsToldWithoutATransactionIdAndCanAnswerLater) {
+  TwoRtuUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [](const TcpRequest &) { return core::RequestDecision::Later(); };
+  TcpTransport client = site.Connect();
+
+  EXPECT_EQ(client.Write(RtuRead(2)), 8);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.requests.size() == 1; }));
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(watcher.requests[0].unit_id, 2);
+  EXPECT_EQ(watcher.requests[0].transaction_id, 0);
+  EXPECT_EQ(watcher.requests[0].function_code, 0x03);
+  EXPECT_TRUE(watcher.requests[0].known);
+
+  const Bytes pdu{0x03, 2, 0xAB, 0xCD};
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], core::ByteView(pdu.data(), pdu.size())));
+  EXPECT_EQ(Collect(site.server, client, 7), RtuOneRegister(2, 0xABCD));
+
+  // And an exception, as a line carries it
+  watcher.decide = [](const TcpRequest &) { return core::RequestDecision::Refuse(ExceptionCode::kServerDeviceBusy); };
+  EXPECT_EQ(AskServer(site.server, client, RtuRead(1)), RtuFrame(1, {0x83, 0x06}));
+}
+
+TEST(TcpServerRtu, TheTraceShowsTheFramesAsTheyTravel) {
+  TwoRtuUnits site;
+  struct Seen {
+    Bytes received;
+    Bytes sent;
+  } seen;
+  site.server.SetTrace(
+      [](void *context, const core::TraceEvent &event) {
+        auto &into = *static_cast<Seen *>(context);
+        Bytes &bytes = event.kind == core::TraceKind::kSent ? into.sent : into.received;
+        bytes.insert(bytes.end(), event.bytes.begin(), event.bytes.end());
+      },
+      &seen);
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AskServer(site.server, client, RtuRead(1)), RtuOneRegister(1, 0x1111));
+  EXPECT_EQ(seen.received, RtuRead(1));
+  EXPECT_EQ(seen.sent, RtuOneRegister(1, 0x1111));
+}

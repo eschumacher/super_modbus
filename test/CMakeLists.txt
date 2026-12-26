@@ -64,6 +64,7 @@ if (SUPER_MODBUS_HAS_TRANSPORTS)
         transports/test_os_transports.cpp
         transports/test_tcp_server.cpp
         transports/test_threads.cpp
+        transports/test_udp_server.cpp
     )
     # For the internal header with the RS-485 switching sequence, which is tested against a recorded line
     target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/transports)

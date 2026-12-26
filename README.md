@@ -12,15 +12,15 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Three layers, each usable alone**: the core, the masters and slaves, and the transports are a directory, a header and a library target each (see [Three layers](#three-layers-use-as-much-as-you-need))
 - **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code; the TCP and UDP ones and the TCP server also run on an ESP32 (ESP-IDF)
 - **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.8 kB of flash and 744 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
-- **Ready-made TCP server**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter
+- **Ready-made servers**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter, in Modbus TCP or RTU over TCP; `UdpServer` does the same on a UDP port
 - **Several devices behind one address or on one line**: a server answers for any number of unit ids, each with data of its own, as a gateway, a data concentrator or a simulated plant has to
 - **A server that knows who is asking**: every request can be seen with the client that sent it before it is carried out, and be refused, ignored or answered later without keeping other clients waiting
 - **Made for links that fail**: a TCP transport that notices a dead peer and connects again by itself, RS-485 direction control on serial ports, and a trace of every frame with counters of what went wrong, on masters, slaves and the core alike
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
 - **Modbus ASCII Support**: ASCII hex framing with LRC (same PDU as RTU)
-- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpTransport`
-- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with `TcpTransport`
+- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpTransport`, or `UdpServer`
+- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with `TcpTransport`, or `TcpServer` with `SetFraming(TcpFraming::kRtu)`
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
@@ -35,7 +35,7 @@ Everything that is Modbus lives in a portable core that performs no I/O. The blo
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ 3. Transports (optional; Linux, macOS, BSD, Windows; sockets: ESP-IDF)    │
-│    TcpTransport, UdpTransport, SerialTransport, TcpServer                 │
+│    TcpTransport, UdpTransport, SerialTransport, TcpServer, UdpServer      │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 2. Blocking masters and slaves (C++17)                                    │
 │    RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave                    │
@@ -353,7 +353,29 @@ while (running) {                                 queue.Push(id, answer);
 
 `examples/transports/example_tcp_units.cpp` shows units, clients and the request function at work.
 
+**RTU over TCP.** Serial device servers and some gateways pass RTU frames through a TCP connection unchanged. One line makes the server speak that instead of Modbus TCP, with everything above as it is:
+
+```cpp
+server.SetFraming(supermb::TcpFraming::kRtu);     // before Listen()
+```
+
+A unit id is then an address on a line: each unit answers to its own id only, a request for unit 0 is a broadcast that every unit carries out and nobody answers, and `transaction_id` is 0. Frames are found by their function code and CRC, so the server needs no silence between them, and bytes that are no frame are skipped and counted as `bad_frames` and not a reason to disconnect.
+
 One more function exists for tools that test clients: `SetOnSend(function)` is shown every frame just before it goes out and may change it or keep it back, to stand in for a device that answers wrongly. A server that is meant to behave has no use for it.
+
+#### A UDP server
+
+Modbus over UDP uses the frames of Modbus TCP, one in each datagram. `UdpServer` answers every datagram where it came from, for one unit or for many, and waits and wakes as `TcpServer` does:
+
+```cpp
+supermb::UdpServer server(slave);                 // or UdpServer(model, unit_id), or UdpServer() and AddUnit()
+if (!server.Bind("0.0.0.0", 502)) { /* the port is taken, or needs privileges */ }
+while (running) {
+    server.Poll(supermb::kWaitForever);           // returns as soon as something was answered, or on Wake()
+}
+```
+
+There are no connections, so nobody is accepted, limited or timed out: `CurrentClient()` gives the address and port of whoever sent the datagram that is being answered, to a trace function and to your data model. A datagram that does not hold exactly one frame is not answered. UDP may lose a datagram in either direction, and a master that hears nothing asks again, so a write can be carried out twice: that is the protocol's, not the server's. `UdpServer` has no request function yet; `examples/transports/example_udp_server.cpp` is a complete program.
 
 #### Staying connected over TCP
 
@@ -524,7 +546,7 @@ cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/mingw-w64-x86_64.cmake -DBUI
 # Build specific targets
 cd build
 make super-modbus              # Just the masters and slaves
-make super-modbus-transports   # ... and the TCP, UDP and serial transports and the TCP server
+make super-modbus-transports   # ... and the TCP, UDP and serial transports and the TCP and UDP servers
 make example_master            # Master example
 make example_slave             # Slave example
 make example_loopback         # Loopback example
@@ -549,7 +571,7 @@ find_package(super-modbus REQUIRED)        # installed, or:
 add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
 
 # One of these; each brings the layers below it along
-target_link_libraries(app PRIVATE super-modbus::transports)    # everything: + TCP, UDP, serial ports, TcpServer
+target_link_libraries(app PRIVATE super-modbus::transports)    # everything: + TCP, UDP, serial ports, the servers
 target_link_libraries(app PRIVATE super-modbus::super-modbus)  # masters and slaves over your own transport, C++17
 target_link_libraries(app PRIVATE super-modbus::core)          # portable core only, header-only C++11
 ```
@@ -594,6 +616,8 @@ make
 ./example_loopback                        # blocking master and slave in one process
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients (TcpServer)
+./example_tcp_server 5502 rtu             # ... taking RTU frames over TCP
+./example_udp_server 5502                 # UDP server (UdpServer)
 ./example_tcp_units 5502                  # several units behind one port, and who is asking
 ./example_core_tcp_server 5502            # the same on the core alone, with its own poll() loop
 ./example_master tcp 127.0.0.1 5502       # master over TCP ...
@@ -616,7 +640,8 @@ The test suite has over 500 tests and runs in a few seconds:
 - `test/blocking/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
 - `test/blocking/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
 - `test/transports/test_os_transports.cpp`: the TCP, UDP and serial transports against real sockets and pseudo-terminals
-- `test/transports/test_tcp_server.cpp`: `TcpServer` with many clients at once, with clients that misbehave, with several units, and with requests that are refused, answered later or woken for
+- `test/transports/test_tcp_server.cpp`: `TcpServer` with many clients at once, with clients that misbehave, with several units, with requests that are refused, answered later or woken for, and with RTU frames
+- `test/transports/test_udp_server.cpp`: `UdpServer` with one unit and several, several clients, and datagrams that are not one frame
 - `test/transports/test_threads.cpp`: what this file says about threads, with real threads; under ThreadSanitizer (a CI job) any access the rules do not cover fails the test
 - `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
 
@@ -688,6 +713,8 @@ On a four-core Linux machine (medians, microseconds):
 | `RtuMaster` and `RtuSlave` | 26 | 5 |
 | `TcpMaster` and `TcpSlave`, over a TCP connection on the same machine | 27 | 6 |
 | `TcpMaster` and `TcpServer`, likewise | 27 | 6 |
+| `RtuMaster` and `TcpServer` with RTU framing, likewise | 27 | 6 |
+| `TcpMaster` and `UdpServer`, in datagrams on the same machine | 26 | 5 |
 | Core in memory, no socket | 0.05 | - |
 
 The blocking classes cost a little more than the event-driven client because `TcpTransport` makes two system calls for each piece of a frame it reads (wait, then read).

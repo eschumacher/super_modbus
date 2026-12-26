@@ -2,6 +2,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <thread>
 
 namespace supermb {
 namespace detail {
@@ -242,6 +243,77 @@ Addresses::~Addresses() {
   if (list_ != nullptr) {
     ::freeaddrinfo(list_);
   }
+}
+
+void WakeSocket::Open() {
+  for (const char *host : {"127.0.0.1", "::1"}) {
+    const Addresses addresses(host, 0, SOCK_DGRAM, true);
+    for (const addrinfo *address = addresses.First(); address != nullptr; address = address->ai_next) {
+      const OsSocket socket = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+      if (socket == kNoOsSocket) {
+        continue;
+      }
+      sockaddr_storage own{};
+      OsSockLen size = sizeof(own);
+      // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API works this way
+      if (::bind(socket, address->ai_addr, static_cast<OsSockLen>(address->ai_addrlen)) == 0 &&
+          ::getsockname(socket, reinterpret_cast<sockaddr *>(&own), &size) == 0 &&
+          ::connect(socket, reinterpret_cast<const sockaddr *>(&own), size) == 0) {
+        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+        PrepareSocket(socket, false);
+        socket_.store(socket);
+        closed_.store(false);
+        return;
+      }
+      CloseOsSocket(socket);
+    }
+  }
+}
+
+void WakeSocket::Close() {
+  closed_.store(true);
+  while (wakers_.load() != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));  // for as long as one send() takes
+  }
+  const OsSocket socket = socket_.exchange(kNoOsSocket);
+  if (socket != kNoOsSocket) {
+    CloseOsSocket(socket);
+  }
+  pending_.store(false);
+}
+
+bool WakeSocket::Wake() noexcept {
+  // Nothing in here but what a signal handler may do. See Close() for the order of the first two steps.
+  wakers_.fetch_add(1);
+  bool woken = false;
+  if (!closed_.load()) {
+    const OsSocket socket = socket_.load();
+    if (socket != kNoOsSocket) {
+      if (pending_.exchange(true)) {
+        woken = true;  // the server has not seen the last one yet
+      } else {
+        const char byte = 0;
+        woken = ::send(socket, &byte, 1, kSendFlags) == 1;
+        if (!woken) {
+          pending_.store(false);  // nothing is on its way: the next call has to try again
+        }
+      }
+    }
+  }
+  wakers_.fetch_sub(1);
+  return woken;
+}
+
+void WakeSocket::Drain() noexcept {
+  // The datagram first, then the flag. The other way round, a Wake() in between would set the flag and send a
+  // datagram that is taken here: the flag would stay set with nothing on the way, and no later Wake() would send
+  // anything. This way a Wake() in between sends nothing and its flag is cleared, which loses nothing: the server's
+  // wait has ended, and that is all a Wake() asks for.
+  const OsSocket socket = socket_.load(std::memory_order_relaxed);
+  char woken[8];
+  while (::recv(socket, woken, sizeof(woken), 0) > 0) {
+  }
+  pending_.store(false);
 }
 
 }  // namespace detail

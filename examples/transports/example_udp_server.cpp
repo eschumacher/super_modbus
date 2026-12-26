@@ -1,0 +1,79 @@
+/**
+ * @file example_udp_server.cpp
+ * @brief A Modbus server on a UDP port: UdpServer does the socket, and answers every client where it asked from
+ *
+ *   ./example_udp_server [port] [trace]       (default port 5502; "trace" prints every frame)
+ *
+ * One thread, no sleeps: Poll() waits in the operating system for the next datagram, answers it and returns. It
+ * waits without a time limit; Ctrl+C wakes it. Try it with
+ *
+ *   mbpoll -m udp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1      (where mbpoll was built with UDP)
+ *
+ * or with UdpTransport and a TcpMaster: Modbus over UDP uses the frames of Modbus TCP.
+ */
+
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "super_modbus/transports.hpp"
+
+namespace {
+
+volatile std::sig_atomic_t g_stop = 0;
+supermb::UdpServer *g_server = nullptr;
+
+void OnSignal(int /*signal*/) {
+  g_stop = 1;
+  if (g_server != nullptr) {
+    (void)g_server->Wake();  // the server waits without a time limit: this ends the wait
+  }
+}
+
+}  // namespace
+
+int main(int argc, const char *argv[]) {
+  const auto port = static_cast<uint16_t>(argc > 1 ? std::atoi(argv[1]) : 5502);
+  const bool trace = argc > 2 && std::strcmp(argv[2], "trace") == 0;
+
+  supermb::TcpSlave slave(1);
+  slave.AddHoldingRegisters({0, 1000});
+  slave.AddInputRegisters({0, 10});
+  slave.AddCoils({0, 16});
+  slave.AddDiscreteInputs({0, 8});
+  slave.SetAcceptAnyUnitId(true);  // there is one device behind this port, whatever unit id a client is set to
+
+  supermb::UdpServer server(slave);
+  supermb::TracePrinter printer(stderr);
+  if (trace) {
+    server.SetTrace(&supermb::TracePrinter::Trace, &printer);
+  }
+  if (!server.Bind("0.0.0.0", port)) {
+    (void)std::fprintf(stderr, "Cannot open UDP port %u\n", static_cast<unsigned>(port));
+    return 1;
+  }
+  g_server = &server;
+  (void)std::signal(SIGINT, OnSignal);
+  (void)std::signal(SIGTERM, OnSignal);
+  (void)std::printf("Modbus UDP server on port %u. Ctrl+C to stop.\n", static_cast<unsigned>(server.Port()));
+  (void)std::fflush(stdout);
+
+  uint32_t served = 0;
+  while (g_stop == 0) {
+    const int requests = server.Poll(supermb::kWaitForever);
+    if (requests > 0) {
+      served += static_cast<uint32_t>(requests);
+    }
+    // The application's own work, in the same thread as the requests: no locking needed
+    (void)slave.SetInputRegister(0, static_cast<uint16_t>(served));
+  }
+
+  g_server = nullptr;
+  const supermb::core::ServerCounters counters = server.Counters();
+  (void)std::printf("\n%u requests (%u exceptions, %u bad frames) in %llu datagrams\n",
+                    static_cast<unsigned>(counters.requests), static_cast<unsigned>(counters.exceptions),
+                    static_cast<unsigned>(counters.bad_frames),
+                    static_cast<unsigned long long>(server.Stats().datagrams));
+  return 0;
+}

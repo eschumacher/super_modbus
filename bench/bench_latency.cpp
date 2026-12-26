@@ -252,6 +252,59 @@ Result OverTcp(const std::string &name, int iterations, bool with_server) {
   return result;
 }
 
+/** @brief The same read from an RTU master over TCP, to a TcpServer that takes RTU frames. */
+Result RtuOverTcp(const std::string &name, int iterations) {
+  supermb::TcpSlave slave(1);
+  slave.AddHoldingRegisters({0, 100});
+  supermb::TcpServer server(slave);
+  server.SetFraming(supermb::TcpFraming::kRtu);
+  (void)server.Listen("127.0.0.1", 0);
+  std::atomic<bool> stop{false};
+  std::thread device([&] {
+    while (!stop) {
+      (void)server.Poll(50);
+    }
+  });
+  Result result;
+  {
+    supermb::TcpTransport transport = supermb::TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+    supermb::RtuMaster master(transport);
+    result = Measure(name, iterations, [&master] {
+      const auto registers = master.ReadHoldingRegisters(1, 0, kRegisters);
+      return registers.has_value() && registers->size() == kRegisters;
+    });
+  }
+  stop = true;
+  device.join();
+  return result;
+}
+
+/** @brief The same read in datagrams, to a UdpServer. */
+Result OverUdp(const std::string &name, int iterations) {
+  supermb::TcpSlave slave(1);
+  slave.AddHoldingRegisters({0, 100});
+  supermb::UdpServer server(slave);
+  (void)server.Bind("127.0.0.1", 0);
+  std::atomic<bool> stop{false};
+  std::thread device([&] {
+    while (!stop) {
+      (void)server.Poll(50);
+    }
+  });
+  Result result;
+  {
+    supermb::UdpTransport transport = supermb::UdpTransport::Connect("127.0.0.1", server.Port());
+    supermb::TcpMaster master(transport);
+    result = Measure(name, iterations, [&master] {
+      const auto registers = master.ReadHoldingRegisters(1, 0, kRegisters);
+      return registers.has_value() && registers->size() == kRegisters;
+    });
+  }
+  stop = true;
+  device.join();
+  return result;
+}
+
 Result Core(int iterations) {
   using namespace supermb::core;  // NOLINT(google-build-using-namespace)
 
@@ -313,6 +366,8 @@ int main(int argc, char *argv[]) {
       Blocking<supermb::RtuMaster, supermb::RtuSlave>("RTU master and slave", iterations),
       OverTcp("over TCP: master and slave", iterations, false),
       OverTcp("over TCP: master and TcpServer", iterations, true),
+      RtuOverTcp("over TCP: RTU master and TcpServer", iterations),
+      OverUdp("over UDP: master and UdpServer", iterations),
       Core(iterations),
   };
 

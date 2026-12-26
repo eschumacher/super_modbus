@@ -29,6 +29,7 @@
 #include <cerrno>
 #endif
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -105,6 +106,24 @@ inline bool IsRefused(int error) {
 
 #endif
 
+#ifdef _WIN32
+using OsPollFd = WSAPOLLFD;
+constexpr short kPollRead = POLLRDNORM;
+constexpr short kPollWrite = POLLWRNORM;
+/** @brief Wait for any of several sockets, as poll() does: -1 waits without limit. */
+inline int PollSockets(OsPollFd *watched, size_t count, int timeout_ms) {
+  return ::WSAPoll(watched, static_cast<ULONG>(count), timeout_ms);
+}
+#else
+using OsPollFd = pollfd;
+constexpr short kPollRead = POLLIN;
+constexpr short kPollWrite = POLLOUT;
+/** @brief Wait for any of several sockets, as poll() does: -1 waits without limit. */
+inline int PollSockets(OsPollFd *watched, size_t count, int timeout_ms) {
+  return ::poll(watched, static_cast<nfds_t>(count), timeout_ms);
+}
+#endif
+
 inline OsSocket Native(SocketHandle handle) {
   return static_cast<OsSocket>(handle);
 }
@@ -155,6 +174,54 @@ class Addresses {
 
  private:
   addrinfo *list_{nullptr};
+};
+
+/**
+ * @brief What lets another thread, or a signal handler, end a server's wait for its sockets: a UDP socket on the
+ *        loopback address, connected to itself, that the server watches along with the others.
+ *
+ * Every system the transports run on has that, unlike pipes or event objects that could be waited for together with
+ * sockets, and nobody else can write to it.
+ */
+class WakeSocket {
+ public:
+  WakeSocket() = default;
+  ~WakeSocket() { Close(); }
+  WakeSocket(const WakeSocket &) = delete;
+  WakeSocket &operator=(const WakeSocket &) = delete;
+
+  /** @brief Open it, if the system lets a socket be connected to itself. Only while it is closed. */
+  void Open();
+
+  /**
+   * @brief Give the socket back to the system, without a Wake() in another thread ever using it afterwards.
+   *
+   * The number the system gave the socket goes to the next thing the program opens, and a Wake() that still held it
+   * would write into that. So Wake() says that it is at work before it looks whether the socket is closed, and this
+   * says that the socket is closed before it looks whether a Wake() is at work: whichever comes second sees the
+   * other. No lock, because Wake() may be a signal handler that interrupted this very function.
+   */
+  void Close();
+
+  /**
+   * @brief Make the socket readable, which ends a wait that watches it. Does nothing but what a signal handler may.
+   * @return false if there is no socket, or the system did not take the datagram
+   */
+  bool Wake() noexcept;
+
+  [[nodiscard]] bool IsOpen() const noexcept { return socket_.load() != kNoOsSocket; }
+
+  /** @brief The socket to watch for reading; kNoOsSocket if there is none. For the thread that opened it. */
+  [[nodiscard]] OsSocket Handle() const noexcept { return socket_.load(std::memory_order_relaxed); }
+
+  /** @brief Take what Wake() sent, once the socket is readable. For the thread that opened it. */
+  void Drain() noexcept;
+
+ private:
+  std::atomic<OsSocket> socket_{kNoOsSocket};
+  std::atomic<bool> pending_{false};  // so that many calls of Wake() cost one datagram
+  std::atomic<bool> closed_{true};    // from here on Wake() leaves the socket alone
+  std::atomic<int> wakers_{0};        // calls of Wake() that may be using the socket right now
 };
 
 }  // namespace detail

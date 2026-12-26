@@ -86,15 +86,23 @@ A master and a slave in one process joined by `MemoryTransport`. No hardware, no
 
 ## `examples/transports/`: complete programs
 
-These use the library's own `TcpTransport`, `SerialTransport` and `TcpServer`, and build on Linux, macOS and Windows.
+These use the library's own `TcpTransport`, `SerialTransport`, `TcpServer` and `UdpServer`, and build on Linux, macOS and Windows.
 
 ### `example_tcp_server.cpp`
 
-A Modbus TCP server for many clients at once on `TcpServer`: one thread, no sockets code, and the application's own values updated between two calls of `Poll()`. It waits without a time limit, and Ctrl+C wakes it. `trace` as second argument prints every frame.
+A Modbus TCP server for many clients at once on `TcpServer`: one thread, no sockets code, and the application's own values updated between two calls of `Poll()`. It waits without a time limit, and Ctrl+C wakes it. After the port, `trace` prints every frame, and `rtu` makes it take RTU frames over TCP, as serial device servers pass them on.
 
 ```bash
 ./build/example_tcp_server 5502
 mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
+```
+
+### `example_udp_server.cpp`
+
+The same server on a UDP port, on `UdpServer`: every datagram is answered where it came from.
+
+```bash
+./build/example_udp_server 5502
 ```
 
 ### `example_tcp_units.cpp`
@@ -140,7 +148,8 @@ For Linux, macOS and Windows the library brings its own, in the `super-modbus::t
 | Header | Transport |
 |---|---|
 | `super_modbus/transports/tcp_transport.hpp` | `TcpTransport` (a connection; `TcpTransport::Connect()`) and `TcpListener` (`Accept()`) |
-| `super_modbus/transports/tcp_server.hpp` | `TcpServer`: not a transport but a whole server for many TCP clients |
+| `super_modbus/transports/tcp_server.hpp` | `TcpServer`: not a transport but a whole server for many TCP clients, in Modbus TCP or RTU over TCP |
+| `super_modbus/transports/udp_server.hpp` | `UdpServer`: likewise on a UDP port |
 | `super_modbus/transports/udp_transport.hpp` | `UdpTransport`, client or server; use it with `TcpMaster` and `TcpSlave`, since Modbus UDP uses the TCP frame format |
 | `super_modbus/transports/serial_transport.hpp` | `SerialTransport`: a serial port, 8E1 by default |
 

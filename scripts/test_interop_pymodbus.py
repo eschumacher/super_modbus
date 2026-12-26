@@ -12,12 +12,15 @@ them against somebody else's reading of the specification, in both directions an
   5. pymodbus RTU client               ->  testable_slave (RtuSlave), over a pseudo-terminal pair
   6. pymodbus TCP clients              ->  example_gateway  ->  testable_slave on the pseudo-terminal pair
   7. pymodbus TCP client               ->  example_tcp_units (TcpServer with two units and a request function)
+  8. pymodbus RTU-over-TCP client      ->  example_tcp_server rtu (TcpServer with RTU framing)
+     pymodbus UDP client               ->  example_udp_server (UdpServer)
 
 Usage: test_interop_pymodbus.py [build_dir]      (default: build)
 Needs: pip install pymodbus==3.17.0 pyserial; socat for parts 4 and 5 (skipped with a notice if missing).
 """
 
 import asyncio
+import logging
 import os
 import shutil
 import socket
@@ -29,7 +32,7 @@ import threading
 import time
 
 from pymodbus import FramerType
-from pymodbus.client import ModbusSerialClient, ModbusTcpClient
+from pymodbus.client import ModbusSerialClient, ModbusTcpClient, ModbusUdpClient
 from pymodbus.exceptions import ModbusException
 from pymodbus.datastore import ModbusDeviceContext, ModbusSequentialDataBlock, ModbusServerContext
 from pymodbus.server import StartAsyncSerialServer, StartAsyncTcpServer
@@ -473,16 +476,86 @@ def pymodbus_against_several_units():
     stop(server)
 
 
+def wait_for_udp_port(port, seconds=5.0):
+    """A UDP port cannot be connected to: ask until something answers."""
+    deadline = time.monotonic() + seconds
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(0.2)
+        while time.monotonic() < deadline:
+            try:
+                probe.sendto(mbap(0, 1, struct.pack(">BHH", 0x04, 0, 1)), ("127.0.0.1", port))
+                probe.recvfrom(512)
+                return True
+            except OSError:
+                time.sleep(0.05)
+    return False
+
+
+def pymodbus_against_rtu_over_tcp_and_udp():
+    print("\n8. pymodbus client against TcpServer with RTU framing, and against UdpServer")
+    port = free_port()
+    server = start(os.path.join(BUILD, "example_tcp_server"), str(port), "rtu")
+    if wait_for_port(port):
+        client = ModbusTcpClient("127.0.0.1", port=port, framer=FramerType.RTU, timeout=2, retries=0)
+        check("RTU over TCP: connect", client.connect())
+        exercise(client, 1, "RTU over TCP")
+        # A unit id is an address on a line here: nobody answers for another, and the next request is served
+        logging.getLogger("pymodbus").setLevel(logging.CRITICAL)  # it would print all it has received so far
+        try:
+            response = client.read_holding_registers(5, count=1, device_id=17)
+            silent = response.isError()
+        except ModbusException:
+            silent = True
+        logging.getLogger("pymodbus").setLevel(logging.NOTSET)
+        check("RTU over TCP: a unit that is not there does not answer", silent)
+        if not client.connected:
+            client.connect()
+        response = client.read_holding_registers(5, count=1, device_id=1)
+        check("RTU over TCP: ... and the unit that is there still does",
+              not response.isError() and response.registers == [0x12EF], repr(response))
+        client.close()
+    else:
+        check("example_tcp_server rtu started", False)
+    stop(server)
+
+    port = free_port()
+    server = start(os.path.join(BUILD, "example_udp_server"), str(port))
+    if wait_for_udp_port(port):
+        client = ModbusUdpClient("127.0.0.1", port=port, timeout=2)
+        check("UDP: connect", client.connect())
+        exercise(client, 1, "UDP")
+        for unit in (0, 255, 17):
+            response = client.read_holding_registers(5, count=1, device_id=unit)
+            check(f"UDP: unit id {unit} is answered", not response.isError() and response.registers == [0x12EF])
+        # Two clients at once: each gets its own answers, by the address it asked from
+        sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        answers = []
+        for index, sender in enumerate(sockets):
+            sender.settimeout(2)
+            sender.sendto(mbap(100 + index, 1, struct.pack(">BHH", 0x03, 20 + index, 1)), ("127.0.0.1", port))
+        for index, sender in enumerate(sockets):
+            answers.append(sender.recvfrom(512)[0])
+            sender.close()
+        values = [7919, 111]  # what exercise() left in registers 20 and 21
+        check("UDP: two clients each get the answer to their own request",
+              answers == [mbap(100 + index, 1, struct.pack(">BBH", 0x03, 2, values[index])) for index in range(2)],
+              repr(answers))
+        client.close()
+    else:
+        check("example_udp_server started", False)
+    stop(server)
+
+
 def main():
-    for program in ("example_master", "example_slave", "example_tcp_server", "example_tcp_units", "example_gateway",
-                    "testable_slave"):
+    for program in ("example_master", "example_slave", "example_tcp_server", "example_tcp_units",
+                    "example_udp_server", "example_gateway", "testable_slave"):
         if not os.path.exists(os.path.join(BUILD, program)):
             print(f"{os.path.join(BUILD, program)} not found: build the examples first (cmake -DBUILD_EXAMPLES=ON)")
             return 2
     try:
         for part in (master_against_pymodbus_tcp, pymodbus_against_tcp_servers, raw_tcp_against_servers,
                      master_against_pymodbus_rtu, pymodbus_against_rtu_slave, pymodbus_through_the_gateway,
-                     pymodbus_against_several_units):
+                     pymodbus_against_several_units, pymodbus_against_rtu_over_tcp_and_udp):
             try:
                 part()
             except (ModbusException, OSError, subprocess.SubprocessError) as error:

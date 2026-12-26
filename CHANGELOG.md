@@ -8,6 +8,17 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **`TcpServer` speaks RTU over TCP**: `server.SetFraming(TcpFraming::kRtu)`, for the masters that reach serial
+  devices through a TCP connection that passes RTU frames on unchanged. Units, clients, the request function,
+  late replies, the trace and the counters work as with Modbus TCP. A unit id is an address on a line: each unit
+  answers to its own id only, and unit 0 is a broadcast. Bytes that are no frame are skipped and not a reason to
+  disconnect.
+- **`UdpServer`** (`super_modbus/transports/udp_server.hpp`): a Modbus server on a UDP port, for one unit or
+  many, that answers every datagram where it came from. `Bind()`, `Poll()`, `Wake()` and `CanWake()`,
+  `AddUnit()` and `RemoveUnit()`, `CurrentClient()` (the sender's address and port, as `UdpClient`),
+  `SetTrace()`, `Counters()` and `Stats()` (`UdpServerStats`). It has no request function yet.
+- `examples/transports/example_udp_server.cpp`, and `example_tcp_server [port] rtu` for RTU over TCP. pymodbus
+  is run against both in CI, and the latency benchmark has a row for each.
 - **Several units behind one server.** A server answers for any number of unit ids, each with data of its own:
   what a gateway, a data concentrator or a simulated site has to do on one port or one serial line.
   - Core: `core::UnitTable<N>` holds up to N units without a heap (`units.Add(1, pump)`), and

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include "../core/checksum.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -15,7 +15,7 @@ namespace supermb {
  * @param data Data to calculate CRC for
  * @return 16-bit CRC value (little-endian order for Modbus)
  */
-[[nodiscard]] inline uint16_t CalculateCrc16(std::span<const uint8_t> data) {
+[[nodiscard]] inline uint16_t CalculateCrc16(core::Span<const uint8_t> data) {
   return core::Crc16(data);
 }
 
@@ -25,13 +25,13 @@ namespace supermb {
  * @param frame Complete frame including CRC bytes (last 2 bytes)
  * @return true if CRC is valid, false otherwise
  */
-[[nodiscard]] inline bool VerifyCrc16(std::span<const uint8_t> frame) {
+[[nodiscard]] inline bool VerifyCrc16(core::Span<const uint8_t> frame) {
   if (frame.size() < 2) {
     return false;
   }
 
   // Calculate CRC for all bytes except the last 2 (which are the CRC)
-  auto data_span = frame.subspan(0, frame.size() - 2);
+  auto data_span = frame.First(frame.size() - 2);
   uint16_t calculated_crc = CalculateCrc16(data_span);
 
   // Extract CRC from frame (little-endian: low byte first, then high byte)

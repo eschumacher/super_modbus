@@ -7,7 +7,9 @@ Every example is built by `cmake -S . -B build -DBUILD_EXAMPLES=ON && cmake --bu
 | You have | Start from | Uses |
 |---|---|---|
 | A microcontroller, an RTOS task or any codebase with its own I/O | `example_bare_metal.cpp` | core only (C++11, no heap, no OS) |
-| An event loop or many connections | `example_tcp_server.cpp` | core only |
+| An event loop or an async framework, as a client | `example_event_loop.cpp` | core only |
+| An event loop or many connections, as a server | `example_tcp_server.cpp` | core only |
+| Devices on a serial line that TCP clients should reach | `example_gateway.cpp` | core and transports |
 | An OS and a device to talk to | `example_master.cpp` | blocking classes |
 | An OS and data to publish | `example_slave.cpp` | blocking classes |
 | No hardware at all | `example_core.cpp`, `example_master_slave_loopback.cpp` | both |
@@ -18,7 +20,7 @@ These include nothing but `super_modbus/core/core.hpp`. The core does no I/O: yo
 
 ### `example_core.cpp`
 
-A client and a server talking through two byte buffers. The shortest complete tour of the core: a `DataModel`, a `ServerSession` and a `ClientSession`.
+A client and a server talking through two byte buffers. The shortest complete tour of the core: a `DataModel`, a `ServerSession` and a `Client`.
 
 ```bash
 ./build/example_core
@@ -34,6 +36,14 @@ An RTU server the way firmware would write it: a UART receive interrupt fills a 
 
 It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/example_bare_metal.cpp`), which CI checks.
 
+### `example_event_loop.cpp`
+
+A Modbus TCP client in a single-threaded `poll()` loop on `core::Client`: three requests in flight at once, matched to their responses by transaction id, and a fourth that times out. The loop sleeps until bytes arrive or the next timeout is due, whichever comes first; the library calls back when a request has ended. The same shape fits any reactor (epoll, asio, libuv, Qt, an RTOS queue). Linux.
+
+```bash
+./build/example_event_loop
+```
+
 ### `example_tcp_server.cpp`
 
 A Modbus TCP server for any number of clients in one thread with `poll()`: one `ServerSession<MbapFraming>` per connection, all sharing one `DataModel`. Requests may arrive split over several reads or several to a read. Linux.
@@ -43,13 +53,22 @@ A Modbus TCP server for any number of clients in one thread with `poll()`: one `
 mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
 ```
 
+### `example_gateway.cpp`
+
+A Modbus TCP to RTU gateway in one thread: TCP clients reach the devices on a serial line. Requests from any number of clients queue for the line, each response goes back under the transaction id its client used, a device that does not answer is reported with exception 0x0B, and unit 0 is passed on as a broadcast. It never looks inside a request, so it passes on function codes it does not know. The Modbus is the event-driven core (`core::Client<RtuFraming>` for the line, an `MbapFraming::Decoder` per client); the sockets and the serial port are the library's transports, read without waiting and watched with `poll()` through their handles. Linux.
+
+```bash
+./build/example_gateway                          # shows itself at work on a simulated line
+./build/example_gateway /dev/ttyUSB0 19200 1502  # serial port, baud rate, TCP port
+```
+
 ## Blocking classes
 
-These use `RtuMaster`, `TcpSlave` and the like, which read and write through a `ByteTransport` that you provide and block until they have an answer.
+These use `RtuMaster`, `TcpSlave` and the like, which read and write through a `ByteTransport` and block until they have an answer. The programs that talk to the outside world use the library's own `TcpTransport`, `TcpListener` and `SerialTransport` and build on Linux, macOS and Windows.
 
 ### `example_master.cpp`
 
-A master over TCP or a serial port: sets a timeout and a retry count, reads and writes registers and coils, and shows how to tell a timeout from a device exception from a request that cannot be sent. Exits non-zero if a step fails, so it doubles as a smoke test against any device with the registers it uses. Linux.
+A master over TCP or a serial port: sets a timeout and a retry count, reads and writes registers and coils, and shows how to tell a timeout from a device exception from a request that cannot be sent. Exits non-zero if a step fails, so it doubles as a smoke test against any device with the registers it uses.
 
 ```bash
 ./build/example_master tcp 127.0.0.1 5502        # address port [unit]
@@ -58,7 +77,7 @@ A master over TCP or a serial port: sets a timeout and a retry count, reads and 
 
 ### `example_slave.cpp`
 
-A small "thermostat" over TCP on `TcpSlave`: it maps registers and coils, serves requests, and updates its own values between them. Linux.
+A small "thermostat" over TCP on `TcpSlave`: it maps registers and coils, serves requests, and updates its own values between them.
 
 ```bash
 ./build/example_slave 5502
@@ -74,24 +93,25 @@ A master and a slave in one process joined by `MemoryTransport`. No hardware, no
 
 ## Transports
 
-The library never opens a port or a socket. These headers are working `ByteTransport` implementations for Linux that you can copy or use as a reference for your platform:
+For Linux, macOS and Windows the library brings its own, in the `super-modbus-transports` target:
 
 | Header | Transport |
 |---|---|
-| `serial_transport.hpp` | Serial port with termios (8E1 by default) |
-| `tcp_transport.hpp` | Connected TCP socket, plus `TcpConnect()` and `TcpListen()` |
-| `udp_transport.hpp` | UDP client; use it with `TcpMaster`, since Modbus UDP uses the TCP frame format |
+| `super_modbus/transport/tcp_transport.hpp` | `TcpTransport` (a connection; `TcpTransport::Connect()`) and `TcpListener` (`Accept()`) |
+| `super_modbus/transport/udp_transport.hpp` | `UdpTransport`, client or server; use it with `TcpMaster` and `TcpSlave`, since Modbus UDP uses the TCP frame format |
+| `super_modbus/transport/serial_transport.hpp` | `SerialTransport`: a serial port, 8E1 by default |
 
-A transport is five functions:
+All of them wait for bytes in the operating system, so nothing sleeps and a reply is seen the moment it arrives. Their sources in `src/transport/` are also the reference for writing your own.
+
+For any other platform or medium, write one. A transport is two functions, plus `Flush()` if it buffers what it writes:
 
 ```cpp
 class MyTransport : public supermb::ByteTransport {
  public:
-  int Read(std::span<uint8_t> buffer) override;        // bytes read, 0 if none are waiting, negative on error
-  int Write(std::span<const uint8_t> data) override;   // bytes written, negative on error
-  bool Flush() override;
-  bool HasData() const override;
-  size_t AvailableBytes() const override;
+  // Bytes read; 0 if none arrived within timeout_ms; negative on error or when the other side closed
+  int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override;
+  // Bytes written; negative on error
+  int Write(supermb::core::ByteView data) override;
 };
 ```
 
@@ -113,5 +133,5 @@ Without hardware, `socat -d -d pty,raw,echo=0 pty,raw,echo=0` gives you two conn
 ## Notes
 
 - Register values are `uint16_t`, as on the wire. Cast to `int16_t` where a device defines a register as signed.
-- A master call that fails says why: `GetLastStatus()` (timeout, exception, malformed response, ...) and `GetLastException()`.
+- Every master call returns a `Result`: the value, or why there is none in `status()` (timeout, exception, malformed response, ...) and `exception()`.
 - Over TCP a server answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". `SetAcceptAnyUnitId(true)` answers every unit id. On a serial line, unit 0 is a broadcast: it is executed and never answered.

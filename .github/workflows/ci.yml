@@ -15,7 +15,7 @@ jobs:
     name: Format Check (clang-format)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install clang-format
       run: |
@@ -55,7 +55,7 @@ jobs:
     name: Static Analysis (clang-tidy)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -69,14 +69,15 @@ jobs:
       run: |
         # .clang-tidy names the checks that are errors (the ones that find defects) and fail this step;
         # everything else is printed as advice
-        find src -name '*.cpp' -print0 | xargs -0 -n 4 -P "$(nproc)" \
+        # (not the sources for Windows, which this machine has no headers for; MSVC and MinGW compile those)
+        find src -name '*.cpp' ! -name '*_windows.cpp' -print0 | xargs -0 -n 4 -P "$(nproc)" \
           clang-tidy -p build --quiet --header-filter='.*/(include/super_modbus|src)/.*'
 
   cppcheck:
     name: Static Analysis (cppcheck)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -115,7 +116,7 @@ jobs:
             --suppress=unassignedVariable \
             --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
-            --std=c++20 \
+            --std=c++17 \
             -i build/_deps \
             -i build/googletest \
             || {
@@ -141,7 +142,7 @@ jobs:
             --suppress=unassignedVariable \
             --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
-            --std=c++20 \
+            --std=c++17 \
             -i build/ \
             src/ include/ test/ examples/ || {
             echo "cppcheck found issues"
@@ -154,7 +155,7 @@ jobs:
     name: Build & Test (GCC)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -179,7 +180,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: test-results-gcc
         path: build/test-results.xml
@@ -189,12 +190,22 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-super_modbus_tests || true
+        make coverage-super_modbus_tests
+
+    - name: Branch coverage of the portable core
+      run: |
+        # The core is what every user of the library runs, on targets where it cannot be debugged, so its tests
+        # should reach every branch. They reach 98.9%; what is left are checks that no caller can fail. The limit
+        # leaves room for another such check and none for a feature without tests.
+        python3 -m venv .venv-gcovr
+        .venv-gcovr/bin/pip install gcovr==8.9
+        .venv-gcovr/bin/gcovr -r . build --filter 'include/super_modbus/core/' --txt-metric branch --merge-lines \
+          --exclude-throw-branches --exclude-unreachable-branches --fail-under-branch 97 -s
 
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
+      uses: codecov/codecov-action@v7
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
+        files: build/filtered-super_modbus_tests.info
         flags: gcc-tests
         name: codecov-gcc
         fail_ci_if_error: false
@@ -202,7 +213,7 @@ jobs:
 
     - name: Upload coverage reports
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-gcc
         path: build/coverage-*/
@@ -213,7 +224,7 @@ jobs:
     name: Build & Test (Clang)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -247,7 +258,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: test-results-clang
         path: build/test-results.xml
@@ -256,12 +267,12 @@ jobs:
     - name: Generate coverage
       run: |
         cd build
-        make coverage-super_modbus_tests || true
+        make coverage-super_modbus_tests
 
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
+      uses: codecov/codecov-action@v7
       with:
-        files: build/filtered-super-modbus-lib.info,build/filtered-super_modbus_tests.info
+        files: build/filtered-super_modbus_tests.info
         flags: clang-tests
         name: codecov-clang
         fail_ci_if_error: false
@@ -269,7 +280,7 @@ jobs:
 
     - name: Upload coverage reports
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-clang
         path: build/coverage-*/
@@ -281,7 +292,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test-gcc]  # Run after basic tests pass
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -314,7 +325,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test-gcc]  # Run after tests pass
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -337,7 +348,7 @@ jobs:
     name: Portability & Packaging
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -360,20 +371,20 @@ jobs:
         cmake --install build --prefix "$PWD/install"
         cmake -S test/package -B build-package -DCMAKE_PREFIX_PATH="$PWD/install"
         cmake --build build-package
-        ./build-package/use_lib && ./build-package/use_core
+        ./build-package/use_lib && ./build-package/use_core && ./build-package/use_transports
 
     - name: Consume with add_subdirectory
       run: |
         cmake -S test/package -B build-subdirectory -DSUPER_MODBUS_SOURCE_DIR="$PWD"
         cmake --build build-subdirectory -j$(nproc)
-        ./build-subdirectory/use_lib && ./build-subdirectory/use_core
+        ./build-subdirectory/use_lib && ./build-subdirectory/use_core && ./build-subdirectory/use_transports
 
   # Build examples to ensure they compile
   build-examples:
     name: Build & Run Examples
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -389,6 +400,8 @@ jobs:
       run: |
         ./build/example_core
         ./build/example_bare_metal
+        ./build/example_event_loop
+        timeout 30 ./build/example_gateway
         timeout 30 ./build/example_loopback
 
     - name: Run the master example against both TCP server examples
@@ -409,7 +422,7 @@ jobs:
     name: Release Build
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -440,7 +453,7 @@ jobs:
       matrix:
         sanitizer: [address, undefined]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -481,10 +494,10 @@ jobs:
       contents: read
       security-events: write
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@v3
+      uses: github/codeql-action/init@v4
       with:
         languages: cpp
 
@@ -501,7 +514,7 @@ jobs:
         make -j$(nproc)
 
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@v3
+      uses: github/codeql-action/analyze@v4
 
   # Warnings as errors - strict compilation
   warnings-as-errors:
@@ -512,7 +525,7 @@ jobs:
       matrix:
         compiler: [gcc, clang]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -548,6 +561,8 @@ jobs:
       matrix:
         include:
           - compiler: gcc
+            version: "9"
+          - compiler: gcc
             version: "10"
           - compiler: gcc
             version: "12"
@@ -560,7 +575,7 @@ jobs:
           - compiler: clang
             version: "18"
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install ${{ matrix.compiler }}-${{ matrix.version }}
       env:
@@ -571,8 +586,7 @@ jobs:
         if [ "${{ matrix.compiler }}" = "gcc" ]; then
           apt-get install -y gcc-${{ matrix.version }} g++-${{ matrix.version }}
         else
-          # Clang with its own standard library: old Clang cannot compile new libstdc++ headers in C++20, and
-          # libc++ also catches code that only works with libstdc++
+          # Clang with its own standard library, which also catches code that only works with libstdc++
           apt-get install -y clang-${{ matrix.version }} libc++-${{ matrix.version }}-dev libc++abi-${{ matrix.version }}-dev
         fi
 
@@ -603,7 +617,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Configure CMake
       run: cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
@@ -614,12 +628,57 @@ jobs:
     - name: Run tests
       run: ctest --test-dir build -C Debug --output-on-failure
 
+  # A second Windows compiler, cross-compiling from Linux: the library, its transports and the examples
+  mingw:
+    name: Cross-compile for Windows (MinGW-w64)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake g++-mingw-w64-x86-64-posix
+
+    - name: Build
+      run: |
+        cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
+        cmake --build build-mingw -j$(nproc)
+
+  # Every other job runs on little-endian machines. Registers are big-endian on the wire, so byte-order mistakes
+  # can hide there; on a big-endian machine they cannot. s390x is one, and QEMU runs its programs here.
+  big-endian:
+    name: Tests on a big-endian target (s390x under QEMU)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake file g++-s390x-linux-gnu qemu-user
+
+    - name: Build
+      run: |
+        # Without the transports: sockets and serial ports are the emulated system's business, not byte order
+        cmake -S . -B build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/s390x-linux-gnu.cmake \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF -DSUPER_MODBUS_TRANSPORTS=OFF \
+          -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
+        cmake --build build-s390x -j$(nproc)
+
+    - name: Check that the test program is big-endian
+      run: file build-s390x/test/run_tests | grep "MSB"
+
+    - name: Run the tests and replay the fuzz corpus
+      run: ctest --test-dir build-s390x --output-on-failure -j$(nproc) --timeout 300
+
   # Random input against everything that parses bytes from the wire, with ASan and UBSan watching
   fuzz:
     name: Fuzzing (libFuzzer)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -632,16 +691,18 @@ jobs:
           -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
         cmake --build build-fuzz -j$(nproc)
 
-    - name: Fuzz each target for a minute
+    - name: Fuzz each target for a minute, starting from the corpus in the repository
       run: |
-        for target in fuzz_server fuzz_client fuzz_frames; do
-          mkdir -p "corpus/$target"
-          ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 "corpus/$target"
+        for target in fuzz_server fuzz_parsers fuzz_event_client fuzz_blocking; do
+          # What is found goes to the first directory; the second is only read
+          mkdir -p "found/$target"
+          ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 \
+            "found/$target" "fuzz/corpus/$target"
         done
 
     - name: Upload the inputs that failed
       if: failure()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: fuzz-failures
         path: |
@@ -652,83 +713,26 @@ jobs:
         if-no-files-found: ignore
 
   # Installation testing - test that library can be consumed
-  installation-test:
-    name: Installation Test
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc
-
-    - name: Test library consumption via add_subdirectory
-      run: |
-        # Create a test project that uses the library via add_subdirectory
-        mkdir -p /tmp/test-install
-        cd /tmp/test-install
-        LIB_PATH="${{ github.workspace }}"
-        cat > CMakeLists.txt << EOF
-        cmake_minimum_required(VERSION 3.15)
-        project(test_install LANGUAGES CXX)
-        set(CMAKE_CXX_STANDARD 20)
-        set(CMAKE_CXX_STANDARD_REQUIRED ON)
-        add_subdirectory(${LIB_PATH} super-modbus)
-        add_executable(test_app test.cpp)
-        target_link_libraries(test_app PRIVATE super-modbus-lib)
-        EOF
-        cat > test.cpp << 'EOF'
-        #include "super_modbus/rtu/rtu_master.hpp"
-        #include "super_modbus/transport/memory_transport.hpp"
-        int main() {
-          supermb::MemoryTransport transport;
-          supermb::RtuMaster master(transport);
-          return 0;
-        }
-        EOF
-        cmake .
-        make -j$(nproc)
-        ./test_app
-
   # Markdown linting
   markdown-lint:
     name: Markdown Lint
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Install markdownlint
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y npm
-        sudo npm install -g markdownlint-cli
+    - uses: actions/checkout@v7
 
     - name: Lint markdown files
-      continue-on-error: true
-      run: |
-        if [ -f .markdownlint.json ]; then
-          markdownlint "**/*.md" --ignore node_modules --config .markdownlint.json 2>&1 | tee markdownlint-output.txt || {
-            echo "::warning::Markdown linting found issues. Review output above."
-            echo "Fix issues or update .markdownlint.json to adjust rules."
-            exit 0
-          }
-        else
-          markdownlint "**/*.md" --ignore node_modules 2>&1 | tee markdownlint-output.txt || {
-            echo "::warning::Markdown linting found issues. Review output above."
-            exit 0
-          }
-        fi
+      run: npx --yes markdownlint-cli@0.50.1 "**/*.md" --ignore node_modules --config .markdownlint.json
 
   # Dependency vulnerability scanning
   dependency-scan:
     name: Dependency Scan
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Run Trivy vulnerability scanner
-      uses: aquasecurity/trivy-action@master
+      # Pinned to the commit of v0.36.0: a branch or a tag can be moved to other code, a commit cannot
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
       with:
         scan-type: 'fs'
         scan-ref: '.'
@@ -736,7 +740,7 @@ jobs:
         output: 'trivy-results.sarif'
 
     - name: Upload Trivy results to GitHub Security
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       if: always()
       continue-on-error: true
       with:
@@ -747,7 +751,7 @@ jobs:
     name: Package Generation (CPack)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
@@ -783,7 +787,7 @@ jobs:
     name: Spell Check (codespell)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install codespell
       run: |
@@ -796,7 +800,9 @@ jobs:
         # Create ignore file if it doesn't exist
         touch .codespell-ignore || true
 
-        codespell --skip="*.gcda,*.gcno,*.info,*.gcov,build,.git" \
+        # pipefail: without it the step would report what tee returns and never fail
+        set -o pipefail
+        codespell --skip="*.gcda,*.gcno,*.info,*.gcov,build,.git,./fuzz/corpus" \
           --ignore-words=.codespell-ignore \
           --check-filenames \
           --check-hidden \
@@ -809,198 +815,66 @@ jobs:
 
   # License header verification
   license-check:
-    name: License Header Check
+    name: License & Version Check
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
-    - name: Check license headers
+    - name: Check the license file
       run: |
-        # Check if LICENSE file exists
-        if [ ! -f LICENSE ]; then
-          echo "ERROR: LICENSE file not found"
-          exit 1
-        fi
+        grep -q "Apache License" LICENSE
+        grep -q "Version 2.0" LICENSE
 
-        # Optional: Check for license headers in source files
-        # This is a flexible check - modify the pattern as needed
-        MISSING_HEADERS=0
-        for file in $(find src include -type f \( -name "*.cpp" -o -name "*.hpp" -o -name "*.h" \) -not -path "*/build/*"); do
-          # Check if file has Apache license header (optional check)
-          # Uncomment below to enforce license headers in all files
-          # if ! grep -q "Apache License" "$file" 2>/dev/null; then
-          #   echo "WARNING: $file may be missing license header"
-          #   MISSING_HEADERS=$((MISSING_HEADERS + 1))
-          # fi
-          :
-        done
-
-        if [ $MISSING_HEADERS -gt 0 ]; then
-          echo "Found $MISSING_HEADERS files potentially missing license headers"
-          echo "This is a warning, not an error. Uncomment checks in CI to enforce."
-        else
-          echo "License check passed (headers optional)"
-        fi
-
-        # Verify LICENSE file is valid Apache 2.0
-        if grep -q "Apache License" LICENSE && grep -q "Version 2.0" LICENSE; then
-          echo "✓ LICENSE file appears to be Apache 2.0"
-        else
-          echo "WARNING: LICENSE file may not be Apache 2.0"
-        fi
+    - name: Check that CMakeLists.txt and CHANGELOG.md agree on the version
+      run: bash scripts/check_version.sh
 
   # Performance benchmarking
   benchmarks:
-    name: Performance Benchmarks
+    name: Latency Benchmark
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc
-
-    - name: Configure CMake (Release)
-      run: |
-        mkdir -p build-bench
-        cd build-bench
-        cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DPROFILING=OFF
+        sudo apt-get install -y cmake build-essential
 
     - name: Build
       run: |
-        cd build-bench
-        make -j$(nproc)
+        cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARKS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+        cmake --build build-bench -j$(nproc)
 
-    - name: Run basic performance tests
+    - name: Measure request-to-response latency
       run: |
-        cd build-bench
-        # Run tests and measure time
-        echo "## Performance Benchmarks" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| Test | Duration |" >> $GITHUB_STEP_SUMMARY
-        echo "|------|----------|" >> $GITHUB_STEP_SUMMARY
-
-        # Time the test suite
-        START_TIME=$(date +%s.%N)
-        ctest --output-on-failure -T test 2>&1 | head -50
-        END_TIME=$(date +%s.%N)
-        DURATION=$(echo "$END_TIME - $START_TIME" | bc)
-        echo "| Full Test Suite | ${DURATION}s |" >> $GITHUB_STEP_SUMMARY
-
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "Note: Add Google Benchmark for detailed performance metrics" >> $GITHUB_STEP_SUMMARY
-
-    - name: Upload benchmark results
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: benchmark-results
-        path: build-bench/Testing/**/Test.xml
-        if-no-files-found: ignore
+        # What the library adds to a request is the difference between a Modbus row and the socket echo row.
+        # It is a few microseconds; the limit is far above the noise of a shared runner and far below the
+        # millisecond that a polling wait in the request path would add
+        # pipefail: without it the step would report what tee returns, and the limit would decide nothing
+        set -o pipefail
+        ./build-bench/bench_latency --iterations 2000 --max-overhead-us 250 | tee latency.md
+        cat latency.md >> $GITHUB_STEP_SUMMARY
 
   # Documentation generation (Doxygen)
   documentation:
     name: Documentation Generation
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential bc doxygen graphviz
-
-    - name: Check if Doxyfile exists
-      id: check_doxyfile
-      run: |
-        if [ -f Doxyfile ]; then
-          echo "exists=true" >> $GITHUB_OUTPUT
-          echo "source=root" >> $GITHUB_OUTPUT
-        elif [ -f docs/Doxyfile ]; then
-          echo "exists=true" >> $GITHUB_OUTPUT
-          echo "source=docs" >> $GITHUB_OUTPUT
-        elif [ -f Doxyfile.in ]; then
-          echo "exists=false" >> $GITHUB_OUTPUT
-          echo "source=template" >> $GITHUB_OUTPUT
-        else
-          echo "exists=false" >> $GITHUB_OUTPUT
-          echo "source=none" >> $GITHUB_OUTPUT
-        fi
-
-    - name: Generate Doxyfile if needed
-      if: steps.check_doxyfile.outputs.exists == 'false'
-      run: |
-        if [ "${{ steps.check_doxyfile.outputs.source }}" = "template" ]; then
-          # Use template if available
-          VERSION=$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          sed "s|@PROJECT_VERSION@|${VERSION}|g" Doxyfile.in > Doxyfile
-          echo "Generated Doxyfile from template"
-        else
-          # Generate default configuration
-          doxygen -g Doxyfile || true
-          # Configure basic settings
-          sed -i 's|^PROJECT_NAME.*|PROJECT_NAME = "Super Modbus"|' Doxyfile
-          sed -i 's|^INPUT.*|INPUT = include src|' Doxyfile
-          sed -i 's|^RECURSIVE.*|RECURSIVE = YES|' Doxyfile
-          sed -i 's|^GENERATE_HTML.*|GENERATE_HTML = YES|' Doxyfile
-          sed -i 's|^GENERATE_LATEX.*|GENERATE_LATEX = NO|' Doxyfile
-          echo "Generated default Doxyfile"
-        fi
+        sudo apt-get install -y doxygen graphviz
 
     - name: Generate documentation
-      run: |
-        DOXYFILE="Doxyfile"
-        if [ -f docs/Doxyfile ]; then
-          DOXYFILE="docs/Doxyfile"
-        fi
-
-        if [ -f "$DOXYFILE" ]; then
-          doxygen "$DOXYFILE" || {
-            echo "Documentation generation had warnings/errors"
-            echo "This is non-fatal, but review doxygen output above"
-          }
-
-          # Check both possible output locations
-          if [ -d html ]; then
-            echo "✓ Documentation generated in html/"
-            ls -lh html/ | head -10
-          elif [ -d docs/html ]; then
-            echo "✓ Documentation generated in docs/html/"
-            ls -lh docs/html/ | head -10
-          else
-            echo "Warning: Documentation output directory not found (checked html/ and docs/html/)"
-          fi
-        else
-          echo "No Doxyfile found, skipping documentation generation"
-        fi
+      run: bash scripts/build_docs.sh
 
     - name: Upload documentation
-      if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: documentation
-        path: |
-          html/
-          docs/html/
-        if-no-files-found: ignore
-
-    - name: Check documentation coverage
-      if: always()
-      run: |
-        DOC_COUNT=0
-        if [ -d html ]; then
-          DOC_COUNT=$(find html -name "*.html" -type f | wc -l)
-          echo "Generated $DOC_COUNT documentation pages in html/"
-        elif [ -d docs/html ]; then
-          DOC_COUNT=$(find docs/html -name "*.html" -type f | wc -l)
-          echo "Generated $DOC_COUNT documentation pages in docs/html/"
-        fi
-        if [ $DOC_COUNT -gt 0 ]; then
-          echo "Documentation artifacts uploaded for review"
-        else
-          echo "Warning: No documentation files found"
-        fi
+        path: docs/html
 
   # Summary job that depends on all others
   ci-summary:
@@ -1009,40 +883,24 @@ jobs:
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
       integration-tests, build-examples, release-build, sanitizers,
-      codeql-analysis, warnings-as-errors, build-matrix, platforms, fuzz, portability,
-      installation-test, markdown-lint, dependency-scan, package-test,
+      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, big-endian, fuzz, portability,
+      markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis
     ]
     if: always()
     steps:
-    - name: Check job statuses
+    - name: Summarise, and fail if any job did not succeed
+      env:
+        NEEDS: ${{ toJSON(needs) }}
       run: |
+        # One check that says whether everything passed: suitable as the only required check of a branch
         echo "## CI Summary" >> $GITHUB_STEP_SUMMARY
-        echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+        echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
         echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
-        echo "| Format Check | ${{ needs.format-check.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| clang-tidy | ${{ needs.clang-tidy.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| cppcheck | ${{ needs.cppcheck.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| GCC Tests | ${{ needs.test-gcc.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Clang Tests | ${{ needs.test-clang.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Integration Tests | ${{ needs.integration-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Build Examples | ${{ needs.build-examples.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Release Build | ${{ needs.release-build.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Sanitizers | ${{ needs.sanitizers.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| CodeQL Security | ${{ needs.codeql-analysis.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Warnings as Errors | ${{ needs.warnings-as-errors.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Build Matrix | ${{ needs.build-matrix.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Windows & macOS | ${{ needs.platforms.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Fuzzing | ${{ needs.fuzz.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Portability & Packaging | ${{ needs.portability.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Installation Test | ${{ needs.installation-test.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Markdown Lint | ${{ needs.markdown-lint.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Dependency Scan | ${{ needs.dependency-scan.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Package Test | ${{ needs.package-test.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Spell Check | ${{ needs.spell-check.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| License Check | ${{ needs.license-check.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Benchmarks | ${{ needs.benchmarks.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Documentation | ${{ needs.documentation.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Dynamic Analysis | ${{ needs.dynamic-analysis.result }} |" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "All CI jobs completed. Check individual job results above."
+        echo "$NEEDS" | jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' >> $GITHUB_STEP_SUMMARY
+        FAILED=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+        if [ -n "$FAILED" ]; then
+          echo "::error::Not successful: $FAILED"
+          exit 1
+        fi
+

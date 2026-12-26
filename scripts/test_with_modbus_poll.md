@@ -44,38 +44,22 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 2. Create COM port pair (e.g., COM3 <-> COM4)
 3. Use one port for your application, other for Modbus Poll
 
-## Step 3: Implement Serial Transport
+## Step 3: Serial Transport
 
-You need to implement `ByteTransport` for your serial port. See `examples/serial_transport.hpp` for a POSIX reference implementation.
-
-Quick example using POSIX (Linux):
+Nothing to write: `testable_slave` opens the port with the library's `supermb::SerialTransport`
+(`super_modbus/transport/serial_transport.hpp`), which works on Linux, macOS and Windows (`COM3`). It uses 8 data bits,
+even parity and 1 stop bit unless told otherwise:
 
 ```cpp
-#include <fcntl.h>
-#include <termios.h>
-#include <unistd.h>
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 
-class PosixSerialTransport : public supermb::ByteTransport {
-  int fd_;
-
-public:
-  PosixSerialTransport(const char* port, int baud_rate) {
-    fd_ = open(port, O_RDWR | O_NOCTTY);
-    // Configure termios settings...
-  }
-
-  int Read(std::span<uint8_t> buffer) override {
-    return read(fd_, buffer.data(), buffer.size());
-  }
-
-  int Write(std::span<uint8_t const> data) override {
-    return write(fd_, data.data(), data.size());
-  }
-
-  // ... implement other methods
-};
+supermb::SerialTransport port("/dev/ttyUSB0", 9600);              // 8E1
+supermb::SerialTransport other("COM3", 19200, 'N', 8, 2);         // 8N2
+supermb::RtuSlave slave(1);
+while (port.IsOpen()) {
+  slave.Poll(port, 100);  // serves a request the moment it arrives
+}
 ```
 
 ## Step 4: Build Testable Slave
@@ -115,21 +99,25 @@ make testable_slave
 ## Step 7: Test Operations
 
 ### Read Holding Registers (FC 3)
+
 - Address: 0
 - Quantity: 10
 - Should read 10 registers
 
 ### Write Single Register (FC 6)
+
 - Address: 0
 - Value: 1234
 - Then read back to verify
 
 ### Read Coils (FC 1)
+
 - Address: 0
 - Quantity: 8
 - Should read 8 coils
 
 ### Write Single Coil (FC 5)
+
 - Address: 0
 - Value: ON
 - Then read back to verify
@@ -137,22 +125,26 @@ make testable_slave
 ## Troubleshooting
 
 ### "No Response" Error
+
 - Check baud rate matches (9600, 19200, etc.)
 - Verify parity settings (Even/None)
 - Check stop bits (usually 1)
 - Ensure slave ID matches (default: 1)
 
 ### "Timeout" Error
+
 - Increase timeout in Modbus Poll settings
 - Check serial port is not in use by another application
 - Verify cable/connection
 
 ### "CRC Error"
+
 - Serial port settings must match exactly
 - Check for electrical interference
 - Verify baud rate is correct
 
 ### "Illegal Data Address"
+
 - Check address range:
   - Holding Registers: 0-99
   - Input Registers: 0-49
@@ -201,6 +193,7 @@ make testable_slave
 ### Monitor Communication
 
 Enable verbose logging in your slave application to see:
+
 - Incoming requests
 - Processed function codes
 - Response sent

@@ -5,7 +5,6 @@
 #include <deque>
 #include <functional>
 #include <gtest/gtest.h>
-#include <span>
 #include <thread>
 #include <vector>
 #include "super_modbus/ascii/ascii_master.hpp"
@@ -14,7 +13,6 @@
 #include "super_modbus/rtu/rtu_slave.hpp"
 #include "super_modbus/tcp/tcp_master.hpp"
 #include "super_modbus/tcp/tcp_slave.hpp"
-#include "udp_transport.hpp"
 
 using namespace supermb;  // NOLINT(google-build-using-namespace)
 
@@ -23,14 +21,14 @@ namespace {
 using Queue = std::deque<uint8_t>;
 
 /** @brief One end of an in-memory cable that delivers at most `chunk` bytes per read. */
-class Cable : public ByteTransport {
+class Cable : public PollingTransport {
  public:
   Cable(Queue &rx, Queue &tx, size_t chunk)
       : rx_(rx),
         tx_(tx),
         chunk_(chunk) {}
 
-  int Read(std::span<uint8_t> buffer) override {
+  int ReadAvailable(supermb::core::Span<uint8_t> buffer) override {
     if (rx_.empty() && on_starved) {
       on_starved();
     }
@@ -39,18 +37,10 @@ class Cable : public ByteTransport {
     rx_.erase(rx_.begin(), rx_.begin() + static_cast<std::ptrdiff_t>(count));
     return static_cast<int>(count);
   }
-  bool HasData() const override {
-    if (rx_.empty() && on_starved) {
-      on_starved();
-    }
-    return !rx_.empty();
-  }
-  size_t AvailableBytes() const override { return rx_.size(); }
-  int Write(std::span<const uint8_t> data) override {
+  int Write(supermb::core::Span<const uint8_t> data) override {
     tx_.insert(tx_.end(), data.begin(), data.end());
     return static_cast<int>(data.size());
   }
-  bool Flush() override { return true; }
 
   std::function<void()> on_starved;  // lets the other end run
 
@@ -116,7 +106,7 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     EXPECT_EQ(master.ReadWriteMultipleRegisters(1, 0, 2, 1, std::array<uint16_t, 1>{77}),
               (std::vector<uint16_t>{0x12FE, 77}));
     EXPECT_EQ(master.ReadExceptionStatus(1), 0);
-    EXPECT_EQ(master.Diagnostics(1, 0, std::array<uint8_t, 2>{0xA5, 0x37}), (std::vector<uint8_t>{0, 0, 0xA5, 0x37}));
+    EXPECT_EQ(master.Diagnostics(1, 0, std::array<uint8_t, 2>{0xA5, 0x37}), (std::vector<uint8_t>{0xA5, 0x37}));
     EXPECT_EQ(master.GetComEventCounter(1), std::make_pair(uint8_t{0}, uint16_t{10}));
     EXPECT_EQ(master.ReportSlaveID(1), (std::vector<uint8_t>{1, 0xFF}));
     EXPECT_TRUE(master.GetComEventLog(1).has_value());
@@ -126,8 +116,9 @@ TYPED_TEST(FacadeIo, EveryOperationWorksWithAnyChunkSize) {
     const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> files{{4, 1, {1, 2}}, {3, 9, {3}}};
     EXPECT_TRUE(master.WriteFileRecord(1, files));
     const std::vector<std::tuple<uint16_t, uint16_t, uint16_t>> wanted{{4, 1, 2}, {3, 9, 1}};
-    EXPECT_EQ(master.ReadFileRecord(1, wanted), (FileRecordMap{{{4, 1}, {1, 2}}, {{3, 9}, {3}}}));
-    EXPECT_EQ(master.GetLastStatus(), core::Status::kOk);
+    const auto records = master.ReadFileRecord(1, wanted);
+    EXPECT_EQ(records, (FileRecordMap{{{4, 1}, {1, 2}}, {{3, 9}, {3}}}));
+    EXPECT_EQ(records.status(), core::Status::kOk);
   }
 }
 
@@ -135,18 +126,10 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
   typename TestFixture::Link source(1000);
   source.master_port.on_starved = nullptr;
   Queue requests;
+  source.master.SetTimeout(1);
   for (uint16_t i = 0; i < 3; ++i) {
     // Capture each request by letting it time out unanswered
-    if constexpr (std::is_same_v<typename TypeParam::Master, TcpMaster>) {
-      TcpRequest request{{static_cast<uint16_t>(i), 1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
-      (void)source.master.SendRequest(request, 1);
-    } else {
-      RtuRequest request{{1, FunctionCode::kWriteSingleReg}};
-      request.SetWriteSingleRegisterData(static_cast<uint16_t>(i), static_cast<uint16_t>(i + 100));
-      (void)source.master.SendRequest(request, 1);
-    }
-    EXPECT_EQ(source.master.GetLastStatus(), core::Status::kTimeout);
+    EXPECT_EQ(source.master.WriteSingleRegister(1, i, static_cast<uint16_t>(i + 100)).status(), core::Status::kTimeout);
   }
   // All three arrived in one burst
   EXPECT_TRUE(source.slave.Poll(source.slave_port));
@@ -160,17 +143,18 @@ TYPED_TEST(FacadeIo, PipelinedRequestsAreAllAnswered) {
 
 TYPED_TEST(FacadeIo, FailuresAreExplained) {
   typename TestFixture::Link link(1000);
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(1, 500, 1).has_value());
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kException);
-  EXPECT_EQ(link.master.GetLastException(), ExceptionCode::kIllegalDataAddress);
+  const auto refused = link.master.ReadHoldingRegisters(1, 500, 1);
+  EXPECT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.status(), core::Status::kException);
+  EXPECT_EQ(refused.exception(), ExceptionCode::kIllegalDataAddress);
 
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(1, 0, 126).has_value());
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kInvalidArgument);
-  EXPECT_EQ(link.master.GetLastException(), ExceptionCode::kNone);
+  const auto invalid = link.master.ReadHoldingRegisters(1, 0, 126);
+  EXPECT_FALSE(invalid.has_value());
+  EXPECT_EQ(invalid.status(), core::Status::kInvalidArgument);
+  EXPECT_EQ(invalid.exception(), ExceptionCode::kNone);
 
   link.master.SetTimeout(20);
-  EXPECT_FALSE(link.master.ReadHoldingRegisters(9, 0, 1).has_value());  // nobody there
-  EXPECT_EQ(link.master.GetLastStatus(), core::Status::kTimeout);
+  EXPECT_EQ(link.master.ReadHoldingRegisters(9, 0, 1).status(), core::Status::kTimeout);  // nobody there
 }
 
 TYPED_TEST(FacadeIo, UnitZero) {
@@ -202,8 +186,10 @@ TEST(FacadeIoRtu, AcknowledgeExceptionIsNotSuccess) {
   const uint8_t pdu[]{0x86, 0x05};
   const size_t size = core::RtuFraming::Encode(core::Adu(1, 0, pdu), frame);
   to_master.assign(frame, frame + size);
-  EXPECT_FALSE(master.WriteSingleRegister(1, 0, 1));
-  EXPECT_EQ(master.GetLastException(), ExceptionCode::kAcknowledge);
+  const auto result = master.WriteSingleRegister(1, 0, 1);
+  EXPECT_FALSE(result);
+  EXPECT_EQ(result.status(), core::Status::kException);
+  EXPECT_EQ(result.exception(), ExceptionCode::kAcknowledge);
 }
 
 TEST(FacadeIoRtu, RecoversFromNoiseBeforeARequest) {
@@ -226,41 +212,3 @@ TEST(FacadeSlave, WholeAddressSpace) {
   EXPECT_TRUE(slave.SetHoldingRegister(65535, 5));
   EXPECT_FALSE(slave.SetHoldingRegister(65534, 5));
 }
-
-#ifdef __linux__
-TEST(FacadeIoUdp, TcpMasterWorksOverDatagrams) {
-  const int server = ::socket(AF_INET, SOCK_DGRAM, 0);
-  ASSERT_GE(server, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  ASSERT_EQ(::bind(server, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)), 0);
-  ASSERT_EQ(::getsockname(server, reinterpret_cast<struct sockaddr *>(&address), &length), 0);
-
-  std::thread device([server] {
-    RegisterBank bank(1);
-    bank.HoldingRegisters().AddAddressSpan({0, 100});
-    core::ServerSession<core::MbapFraming> session(bank, 1);
-    for (int i = 0; i < 2; ++i) {
-      uint8_t request[512];
-      uint8_t reply[core::MbapFraming::kMaxAduSize];
-      sockaddr_in client{};
-      socklen_t client_length = sizeof(client);
-      const ssize_t n =
-          ::recvfrom(server, request, sizeof(request), 0, reinterpret_cast<struct sockaddr *>(&client), &client_length);
-      core::ByteView in(request, n > 0 ? static_cast<size_t>(n) : 0);
-      const size_t size = session.Process(in, reply);
-      (void)::sendto(server, reply, size, 0, reinterpret_cast<struct sockaddr *>(&client), client_length);
-    }
-  });
-
-  UdpClientTransport transport("127.0.0.1", ntohs(address.sin_port));
-  TcpMaster master(transport);
-  const std::vector<uint16_t> values(100, 321);
-  EXPECT_TRUE(master.WriteMultipleRegisters(1, 0, values));
-  EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 100), values);
-  device.join();
-  ::close(server);
-}
-#endif

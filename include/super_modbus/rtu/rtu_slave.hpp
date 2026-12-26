@@ -1,47 +1,14 @@
 #pragma once
 
-#include <cstdint>
 #include "../common/slave_base.hpp"
-#include "../common/wire_format_options.hpp"
-#include "../transport/byte_reader.hpp"
-#include "../transport/byte_writer.hpp"
-#include "rtu_request.hpp"
-#include "rtu_response.hpp"
 
 namespace supermb {
 
-// Default timeout for frame processing (1 second)
-static constexpr uint32_t kDefaultFrameTimeoutMs = 1000;
-
 /**
- * @brief Modbus RTU Slave/Server: blocking wrapper around core::Server with a built-in register store.
+ * @brief Modbus RTU slave (server): binary frames with a CRC, for serial lines.
+ *
+ * Add the registers and coils it serves (SlaveBase), then call Poll() or ProcessIncomingFrame() with your transport.
  */
-class RtuSlave : public SlaveBase {
- public:
-  explicit RtuSlave(uint8_t slave_id, WireFormatOptions options = {})
-      : SlaveBase(slave_id, options) {}
-
-  /**
-   * @brief Process a Modbus request and return response
-   * @param request The request to process
-   * @return Response to the request
-   */
-  RtuResponse Process(const RtuRequest &request);
-
-  /**
-   * @brief Process incoming frame from transport and send response
-   * @param transport Transport layer for reading frames and writing responses
-   * @param timeout_ms Timeout in milliseconds (0 = no timeout)
-   * @return true if a frame was processed, false if no frame or error
-   */
-  bool ProcessIncomingFrame(ByteTransport &transport, uint32_t timeout_ms = kDefaultFrameTimeoutMs);
-
-  /**
-   * @brief Poll transport for incoming frames and process them
-   * @param transport Transport layer for reading frames and writing responses
-   * @return true if a frame was processed, false if no frame available
-   */
-  bool Poll(ByteTransport &transport);
-};
+using RtuSlave = BasicSlave<core::RtuFraming>;
 
 }  // namespace supermb

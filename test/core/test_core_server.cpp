@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <random>
+#include <string>
 #include <vector>
+#include "array_model.hpp"
 #include "super_modbus/core/core.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -11,89 +13,8 @@ using namespace supermb::core;  // NOLINT(google-build-using-namespace)
 
 namespace {
 
+using supermb::test::ArrayModel;
 using Bytes = std::vector<uint8_t>;
-
-/** @brief A model backed by plain arrays, as an application would write it. */
-class ArrayModel : public DataModel {
- public:
-  std::array<uint16_t, 200> holding{};
-  std::array<uint16_t, 200> input{};
-  std::array<bool, 3000> coils{};
-  std::vector<uint16_t> fifo;
-  std::vector<uint16_t> file;
-  int writes = 0;
-
-  ExceptionCode ReadHoldingRegisters(uint16_t address, MutableRegisterView out) override {
-    return Read(holding, address, out);
-  }
-  ExceptionCode ReadInputRegisters(uint16_t address, MutableRegisterView out) override {
-    return Read(input, address, out);
-  }
-  ExceptionCode ReadCoils(uint16_t address, MutableBitView out) override { return Read(coils, address, out); }
-  ExceptionCode ReadDiscreteInputs(uint16_t address, MutableBitView out) override { return Read(coils, address, out); }
-  ExceptionCode WriteHoldingRegisters(uint16_t address, RegisterView in) override {
-    ++writes;
-    return Write(holding, address, in);
-  }
-  ExceptionCode WriteCoils(uint16_t address, BitView in) override {
-    ++writes;
-    return Write(coils, address, in);
-  }
-  ExceptionCode ReadFifo(uint16_t /*address*/, MutableRegisterView out, uint16_t &count) override {
-    count = static_cast<uint16_t>(fifo.size());
-    for (size_t i = 0; i < std::min<size_t>(fifo.size(), out.size()); ++i) {
-      out.Set(i, fifo[i]);
-    }
-    return ExceptionCode::kNone;
-  }
-  ExceptionCode ReadFileRecord(uint16_t /*file*/, uint16_t record, MutableRegisterView out) override {
-    return Read(file, record, out);
-  }
-  ExceptionCode WriteFileRecord(uint16_t /*file*/, uint16_t record, RegisterView in) override {
-    ++writes;
-    return Write(file, record, in);
-  }
-  ExceptionCode ReadExceptionStatus(uint8_t &status) override {
-    status = 0x6D;
-    return ExceptionCode::kNone;
-  }
-  ExceptionCode ReportServerId(ByteSpan out, size_t &size) override {
-    out[0] = 0x2A;
-    out[1] = 0xFF;
-    size = 2;
-    return ExceptionCode::kNone;
-  }
-  ExceptionCode HandleCustom(uint8_t function_code, ByteView request, ByteSpan out, size_t &size) override {
-    if (function_code != 0x41) {
-      return ExceptionCode::kIllegalFunction;
-    }
-    std::reverse_copy(request.begin(), request.end(), out.begin());
-    size = request.size();
-    return ExceptionCode::kNone;
-  }
-
- private:
-  template <typename Store, typename View>
-  static ExceptionCode Read(const Store &store, size_t address, View &out) {
-    if (address + out.size() > store.size()) {
-      return ExceptionCode::kIllegalDataAddress;
-    }
-    for (size_t i = 0; i < out.size(); ++i) {
-      out.Set(i, store[address + i]);
-    }
-    return ExceptionCode::kNone;
-  }
-  template <typename Store, typename View>
-  static ExceptionCode Write(Store &store, size_t address, const View &in) {
-    if (address + in.size() > store.size()) {
-      return ExceptionCode::kIllegalDataAddress;
-    }
-    for (size_t i = 0; i < in.size(); ++i) {
-      store[address + i] = in[i];
-    }
-    return ExceptionCode::kNone;
-  }
-};
 
 class CoreServer : public ::testing::Test {
  protected:
@@ -106,6 +27,18 @@ class CoreServer : public ::testing::Test {
   ArrayModel model;
   Server server;
 };
+
+/** @brief A Read Device Identification response: the header, then each object with its number and length. */
+Bytes DeviceIdResponse(uint8_t code, uint8_t conformity, uint8_t more_follows, uint8_t next,
+                       const std::vector<std::pair<uint8_t, std::string>> &objects) {
+  Bytes pdu{0x2B, 0x0E, code, conformity, more_follows, next, static_cast<uint8_t>(objects.size())};
+  for (const auto &object : objects) {
+    pdu.push_back(object.first);
+    pdu.push_back(static_cast<uint8_t>(object.second.size()));
+    pdu.insert(pdu.end(), object.second.begin(), object.second.end());
+  }
+  return pdu;
+}
 
 }  // namespace
 
@@ -216,6 +149,184 @@ TEST_F(CoreServer, CustomFunctionCode) {
   EXPECT_EQ(Request({0x41, 0x01, 0x02, 0x03}), (Bytes{0x41, 0x03, 0x02, 0x01}));
 }
 
+// --- Read Device Identification (43/14) ---
+
+TEST_F(CoreServer, SpecificationExample_DeviceIdentification) {
+  // The example of the specification, except that this server also answers requests for single objects, which
+  // the conformity level says with 0x80, and that the product code's length is counted, not copied (the example
+  // says 0x0D for 15 characters)
+  model.identity = {{0, "Company identification"}, {1, "Product code XX"}, {2, "V2.11"}};
+  EXPECT_EQ(
+      Request({0x2B, 0x0E, 0x01, 0x00}),
+      DeviceIdResponse(0x01, 0x81, 0x00, 0x00, {{0, "Company identification"}, {1, "Product code XX"}, {2, "V2.11"}}));
+  const Bytes response = Request({0x2B, 0x0E, 0x01, 0x00});
+  EXPECT_EQ(response.size(), 7U + 2 + 22 + 2 + 15 + 2 + 5);
+  EXPECT_EQ(response[8], 0x16);
+}
+
+TEST_F(CoreServer, DeviceIdentificationByCategory) {
+  model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}, {4, "Pump"}, {6, "app"}, {0x80, "own"}, {0xFF, "last"}};
+  const std::vector<std::pair<uint8_t, std::string>> basic{{0, "Acme"}, {1, "X1"}, {2, "1.0"}};
+  std::vector<std::pair<uint8_t, std::string>> regular = basic;
+  regular.insert(regular.end(), {{4, "Pump"}, {6, "app"}});
+  std::vector<std::pair<uint8_t, std::string>> extended = regular;
+  extended.insert(extended.end(), {{0x80, "own"}, {0xFF, "last"}});
+
+  // The conformity level says what the device has, whatever is asked for
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), DeviceIdResponse(1, 0x83, 0, 0, basic));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x02, 0x00}), DeviceIdResponse(2, 0x83, 0, 0, regular));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x03, 0x00}), DeviceIdResponse(3, 0x83, 0, 0, extended));
+
+  model.identity.erase(0x80);
+  model.identity.erase(0xFF);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), DeviceIdResponse(1, 0x82, 0, 0, basic));
+  // Asked for more than it has, a device answers with what it has
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x03, 0x00}), DeviceIdResponse(3, 0x82, 0, 0, regular));
+
+  model.identity.erase(4);
+  model.identity.erase(6);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x02, 0x00}), DeviceIdResponse(2, 0x81, 0, 0, basic));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x03, 0x00}), DeviceIdResponse(3, 0x81, 0, 0, basic));
+}
+
+TEST_F(CoreServer, DeviceIdentificationStartsWhereAsked) {
+  model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}, {4, "Pump"}, {0x90, "own"}};
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x01}), DeviceIdResponse(1, 0x83, 0, 0, {{1, "X1"}, {2, "1.0"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x02}), DeviceIdResponse(1, 0x83, 0, 0, {{2, "1.0"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x02, 0x04}), DeviceIdResponse(2, 0x83, 0, 0, {{4, "Pump"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x03, 0x04}), DeviceIdResponse(3, 0x83, 0, 0, {{4, "Pump"}, {0x90, "own"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x03, 0x90}), DeviceIdResponse(3, 0x83, 0, 0, {{0x90, "own"}}));
+
+  // An object the device does not have, or one outside the category: from the beginning
+  const Bytes basic = DeviceIdResponse(1, 0x83, 0, 0, {{0, "Acme"}, {1, "X1"}, {2, "1.0"}});
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x03}), basic);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x04}), basic);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x90}), basic);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x40}), basic);  // a reserved number
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0xFF}), basic);
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x02, 0x90}),
+            DeviceIdResponse(2, 0x83, 0, 0, {{0, "Acme"}, {1, "X1"}, {2, "1.0"}, {4, "Pump"}}));
+}
+
+TEST_F(CoreServer, DeviceIdentificationContinuesInTheNextResponse) {
+  // 6 bytes of header and 102 per object: two fit in the 252 bytes after the function code, the third does not
+  model.identity = {{0, std::string(100, 'a')}, {1, std::string(100, 'b')}, {2, std::string(100, 'c')}};
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}),
+            DeviceIdResponse(1, 0x81, 0xFF, 2, {{0, std::string(100, 'a')}, {1, std::string(100, 'b')}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x02}), DeviceIdResponse(1, 0x81, 0x00, 0, {{2, std::string(100, 'c')}}));
+
+  // Filled to the last byte: 6 + (2 + 120) + (2 + 122) = 252
+  model.identity = {{0, std::string(120, 'a')}, {1, std::string(122, 'b')}, {2, "c"}};
+  Bytes response = Request({0x2B, 0x0E, 0x01, 0x00});
+  EXPECT_EQ(response.size(), kMaxPduSize);
+  EXPECT_EQ(response, DeviceIdResponse(1, 0x81, 0xFF, 2, {{0, std::string(120, 'a')}, {1, std::string(122, 'b')}}));
+  // One byte more and the second object waits for the next response
+  model.identity[1] = std::string(123, 'b');
+  response = Request({0x2B, 0x0E, 0x01, 0x00});
+  EXPECT_EQ(response, DeviceIdResponse(1, 0x81, 0xFF, 1, {{0, std::string(120, 'a')}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x01}),
+            DeviceIdResponse(1, 0x81, 0x00, 0, {{1, std::string(123, 'b')}, {2, "c"}}));
+}
+
+TEST_F(CoreServer, DeviceIdentificationObjectSizes) {
+  // The longest object there can be fills a response on its own
+  model.identity = {{0, std::string(kMaxDeviceIdObjectSize, 'x')}, {1, ""}, {2, "r"}};
+  Bytes response = Request({0x2B, 0x0E, 0x01, 0x00});
+  EXPECT_EQ(response.size(), kMaxPduSize);
+  EXPECT_EQ(response, DeviceIdResponse(1, 0x81, 0xFF, 1, {{0, std::string(kMaxDeviceIdObjectSize, 'x')}}));
+  // An object can be empty
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x01}), DeviceIdResponse(1, 0x81, 0x00, 0, {{1, ""}, {2, "r"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x01}), DeviceIdResponse(4, 0x81, 0x00, 0, {{1, ""}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x00}).size(), kMaxPduSize);
+
+  // One that could never be sent is the device's fault, not the client's
+  model.identity[0] = std::string(kMaxDeviceIdObjectSize + 1, 'x');
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), (Bytes{0xAB, 0x04}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x00}), (Bytes{0xAB, 0x04}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x01}), DeviceIdResponse(1, 0x81, 0x00, 0, {{1, ""}, {2, "r"}}));
+}
+
+TEST_F(CoreServer, DeviceIdentificationOfOneObject) {
+  model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}, {5, "M5"}, {0xA0, "own"}};
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x00}), DeviceIdResponse(4, 0x83, 0, 0, {{0, "Acme"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x05}), DeviceIdResponse(4, 0x83, 0, 0, {{5, "M5"}}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0xA0}), DeviceIdResponse(4, 0x83, 0, 0, {{0xA0, "own"}}));
+  // Asked for by itself, an object the device does not have is an error
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x03}), (Bytes{0xAB, 0x02}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x40}), (Bytes{0xAB, 0x02}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0xFF}), (Bytes{0xAB, 0x02}));
+}
+
+TEST_F(CoreServer, DeviceIdentificationRefusals) {
+  // A model without an identification
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), (Bytes{0xAB, 0x01}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x00}), (Bytes{0xAB, 0x01}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x40}), (Bytes{0xAB, 0x01}));
+
+  model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}};
+  // Codes there are none of, and requests of the wrong length
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x00, 0x00}), (Bytes{0xAB, 0x03}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x05, 0x00}), (Bytes{0xAB, 0x03}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0xFF, 0x00}), (Bytes{0xAB, 0x03}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01}), (Bytes{0xAB, 0x03}));
+  EXPECT_EQ(Request({0x2B, 0x0E}), (Bytes{0xAB, 0x03}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00, 0x00}), (Bytes{0xAB, 0x03}));
+
+  // What the model reports for an object is passed on, wherever in the request it comes up
+  model.identity_failure[1] = ExceptionCode::kServerDeviceBusy;
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), (Bytes{0xAB, 0x06}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x01}), (Bytes{0xAB, 0x06}));
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x04, 0x00}), DeviceIdResponse(4, 0x81, 0, 0, {{0, "Acme"}}));
+  model.identity_failure.clear();
+  model.identity_failure[0x85] = ExceptionCode::kServerDeviceFailure;  // found while working out the level
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), (Bytes{0xAB, 0x04}));
+  model.identity_failure.clear();
+  model.identity_failure[5] = ExceptionCode::kServerDeviceFailure;
+  EXPECT_EQ(Request({0x2B, 0x0E, 0x01, 0x00}), (Bytes{0xAB, 0x04}));
+}
+
+TEST_F(CoreServer, OtherEncapsulatedProtocolsGoToTheModel) {
+  model.identity = {{0, "Acme"}, {1, "X1"}, {2, "1.0"}};
+  // MEI type 13 is CANopen: not the library's business, so the model gets it like any unknown function code
+  EXPECT_EQ(Request({0x2B, 0x0D, 0x01, 0x02}), (Bytes{0x2B, 0x02, 0x01, 0x0D}));
+  EXPECT_EQ(Request({0x2B}), (Bytes{0x2B}));
+}
+
+TEST(CorePdu, KnowsWhereADeviceIdentificationEnds) {
+  const auto length = [](Direction direction, const Bytes &pdu) {
+    return DeterminePduLength(direction, pdu, ByteOrder::BigEndian);
+  };
+  // Requests are four bytes; other encapsulated protocols are not known
+  EXPECT_EQ(length(Direction::kRequest, {0x2B}).kind, PduLength::kNeedMore);
+  EXPECT_EQ(length(Direction::kRequest, {0x2B}).size, 2U);
+  EXPECT_EQ(length(Direction::kRequest, {0x2B, 0x0E}).kind, PduLength::kKnown);
+  EXPECT_EQ(length(Direction::kRequest, {0x2B, 0x0E}).size, 4U);
+  EXPECT_EQ(length(Direction::kRequest, {0x2B, 0x0D}).kind, PduLength::kUnknown);
+  EXPECT_EQ(length(Direction::kResponse, {0x2B, 0x0D, 0x00}).kind, PduLength::kUnknown);
+  EXPECT_EQ(length(Direction::kResponse, {0xAB, 0x01}).size, 2U);
+
+  // A response is as long as its objects say, which shows only as they arrive
+  const Bytes response = DeviceIdResponse(1, 0x81, 0, 0, {{0, "Acme"}, {1, ""}, {2, "1.0"}});
+  for (size_t size = 1; size < response.size(); ++size) {
+    const PduLength partial = length(Direction::kResponse, Bytes(response.begin(), response.begin() + size));
+    if (partial.kind == PduLength::kKnown) {
+      EXPECT_EQ(partial.size, response.size());  // once the last object's length has arrived
+      EXPECT_GE(size, response.size() - 3);
+    } else {
+      ASSERT_EQ(partial.kind, PduLength::kNeedMore) << size;
+      EXPECT_GT(partial.size, size);
+      EXPECT_LE(partial.size, response.size());
+    }
+  }
+  EXPECT_EQ(length(Direction::kResponse, response).kind, PduLength::kKnown);
+  EXPECT_EQ(length(Direction::kResponse, response).size, response.size());
+  EXPECT_EQ(length(Direction::kResponse, DeviceIdResponse(1, 0x81, 0, 0, {})).size, 7U);
+
+  // Objects that add up to more than a PDU can hold are not Modbus
+  const Bytes too_long = DeviceIdResponse(1, 0x81, 0, 0, {{0, std::string(200, 'a')}, {1, std::string(200, 'b')}});
+  EXPECT_EQ(length(Direction::kResponse, Bytes(too_long.begin(), too_long.begin() + 220)).kind, PduLength::kInvalid);
+}
+
 TEST_F(CoreServer, OverfullFifoIsAnError) {
   model.fifo.assign(32, 1);
   EXPECT_EQ(Request({0x18, 0x00, 0x00}).size(), 2U);
@@ -225,6 +336,10 @@ TEST_F(CoreServer, RandomRequestsStayInBounds) {
   std::mt19937 random(3);
   model.file.resize(50);
   model.fifo = {1, 2, 3};
+  model.identity = {{0, std::string(200, 'v')}, {1, "p"}, {2, std::string(244, 'r')}, {5, std::string(90, 'm')}};
+  for (unsigned id = 0x80; id <= 0xFF; id += 3) {
+    model.identity[static_cast<uint8_t>(id)] = std::string(id % 50, 'o');
+  }
   // Guard bytes behind the buffer show writes past the PDU limit
   Bytes response(kMaxPduSize + 16, 0xA5);
   for (int i = 0; i < 200000; ++i) {
@@ -232,6 +347,10 @@ TEST_F(CoreServer, RandomRequestsStayInBounds) {
     std::generate(request.begin(), request.end(),
                   [&] { return static_cast<uint8_t>(random() % 3 == 0 ? random() : random() % 8); });
     request[0] = static_cast<uint8_t>(1 + random() % 25);
+    if (i % 16 == 3 && request.size() >= 4) {
+      // Device identification, with objects that fill several responses
+      request = {0x2B, 0x0E, static_cast<uint8_t>(random() % 6), static_cast<uint8_t>(random())};
+    }
     const size_t size = server.ProcessPdu(model, request, ByteSpan(response).First(kMaxPduSize));
     ASSERT_GE(size, 1U);
     ASSERT_LE(size, kMaxPduSize);
@@ -280,4 +399,139 @@ TEST(CoreServerSession, AddressingAndBroadcast) {
   EXPECT_EQ(model.holding[1], 9);
   EXPECT_EQ(send(0, {0x03, 0, 1, 0, 1}), 0U);
   EXPECT_EQ(send(5, {0x03, 0, 1, 0, 1}), 7U);
+}
+
+namespace {
+
+/** @brief A model that refuses every register write with one code, and reports sizes beyond what it was given. */
+class OddModel final : public DataModel {
+ public:
+  ExceptionCode WriteHoldingRegisters(uint16_t /*address*/, RegisterView /*in*/) override { return refusal; }
+  ExceptionCode ReportServerId(ByteSpan out, size_t &size) override { return Claim(out, size); }
+  ExceptionCode Diagnostics(uint16_t /*sub_function*/, ByteView /*data*/, ByteSpan out, size_t &size) override {
+    return Claim(out, size);
+  }
+  ExceptionCode HandleCustom(uint8_t /*function_code*/, ByteView /*request*/, ByteSpan out, size_t &size) override {
+    return Claim(out, size);
+  }
+
+  ExceptionCode refusal = ExceptionCode::kNone;
+  size_t beyond = 0;  // how many bytes more than there is room for
+
+ private:
+  ExceptionCode Claim(ByteSpan out, size_t &size) const {
+    size = out.size() + beyond;
+    return ExceptionCode::kNone;
+  }
+};
+
+}  // namespace
+
+TEST(CoreServerLimits, NeedsARequestAndRoomForAnyResponse) {
+  ArrayModel model;
+  Server server;
+  Bytes response(kMaxPduSize);
+  EXPECT_EQ(server.ProcessPdu(model, ByteView(), response), 0U);
+  EXPECT_EQ(server.ProcessPdu(model, Bytes{0x03, 0, 0, 0, 1}, ByteSpan(response.data(), kMaxPduSize - 1)), 0U);
+  // Neither was a message: the event log starts with the request that reads it
+  response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+  EXPECT_EQ(response, (Bytes{0x0C, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x80}));
+
+  // The same through a session: with too little room for a reply, nothing is answered
+  uint8_t small[16];
+  size_t reply_size = 99;
+  const Bytes pdu{0x03, 0, 0, 0, 1};
+  EXPECT_EQ(ServeAdu<RtuFraming>(server, model, 1, Adu(1, 0, ByteView(pdu.data(), pdu.size())), small, reply_size),
+            ServeResult::kIgnored);
+  EXPECT_EQ(reply_size, 0U);
+}
+
+TEST(CoreServerLimits, AModelThatReportsMoreThanItHadRoomForIsAServerFailure) {
+  OddModel model;
+  Server server;
+  const auto request = [&](const Bytes &pdu) {
+    Bytes response(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, pdu, response));
+    return response;
+  };
+  // Filling the room to the last byte is fine
+  EXPECT_EQ(request({0x11}).size(), kMaxPduSize);
+  EXPECT_EQ(request({0x08, 0x00, 0x02, 0x00, 0x00}).size(), kMaxPduSize);
+  EXPECT_EQ(request({0x41, 0x01}).size(), kMaxPduSize);
+  model.beyond = 1;
+  EXPECT_EQ(request({0x11}), (Bytes{0x91, 0x04}));
+  EXPECT_EQ(request({0x08, 0x00, 0x02, 0x00, 0x00}), (Bytes{0x88, 0x04}));
+  EXPECT_EQ(request({0x41, 0x01}), (Bytes{0xC1, 0x04}));
+  // Diagnostics needs its sub-function, with or without a model that knows it
+  EXPECT_EQ(request({0x08, 0x00}), (Bytes{0x88, 0x03}));
+}
+
+TEST(CoreServerLimits, TheEventLogRecordsHowEachRequestEnded) {
+  // Send events as the specification defines them: bit 6, and bit 0 for exceptions 1 to 3, bit 1 for 4, bit 2 for
+  // 5 and 6. The other codes have no bit of their own.
+  const std::vector<std::pair<ExceptionCode, uint8_t>> cases = {
+      {ExceptionCode::kIllegalFunction, 0x41},
+      {ExceptionCode::kIllegalDataAddress, 0x41},
+      {ExceptionCode::kIllegalDataValue, 0x41},
+      {ExceptionCode::kServerDeviceFailure, 0x42},
+      {ExceptionCode::kAcknowledge, 0x44},
+      {ExceptionCode::kServerDeviceBusy, 0x44},
+      {ExceptionCode::kMemoryParityError, 0x40},
+      {ExceptionCode::kGatewayPathUnavailable, 0x40},
+      {ExceptionCode::kGatewayTargetDeviceFailedToRespond, 0x40},
+  };
+  for (const auto &entry : cases) {
+    OddModel model;
+    model.refusal = entry.first;
+    Server server;
+    Bytes response(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, Bytes{0x06, 0x00, 0x00, 0x00, 0x01}, response));
+    EXPECT_EQ(response, (Bytes{0x86, static_cast<uint8_t>(entry.first)}));
+    response.resize(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+    // No event is counted for an exception; two messages; newest first: this request, the answer, the write
+    EXPECT_EQ(response, (Bytes{0x0C, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x80, entry.second, 0x80}))
+        << static_cast<int>(entry.first);
+  }
+  OddModel model;
+  Server server;
+  Bytes response(kMaxPduSize);
+  response.resize(server.ProcessPdu(model, Bytes{0x06, 0x00, 0x00, 0x00, 0x01}, response));
+  EXPECT_EQ(response, (Bytes{0x06, 0x00, 0x00, 0x00, 0x01}));
+  response.resize(kMaxPduSize);
+  response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+  EXPECT_EQ(response, (Bytes{0x0C, 0x09, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x80, 0x40, 0x80}));
+}
+
+TEST_F(CoreServer, AFileReadHasToFitItsResponse) {
+  model.file.assign(200, 0x4242);
+  // 121 registers are answered with 244 of the 245 bytes a response may carry
+  const Bytes response = Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 121});
+  ASSERT_EQ(response.size(), 246U);
+  EXPECT_EQ(response[1], 244);
+  EXPECT_EQ(response[2], 243);
+  EXPECT_EQ(response[3], 0x06);
+  EXPECT_EQ(response[245], 0x42);
+  // One more register in a second group would make it 248
+  EXPECT_EQ(Request({0x14, 0x0E, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 121, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01}),
+            (Bytes{0x94, 0x03}));
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 126}), (Bytes{0x94, 0x03}));
+  EXPECT_EQ(Request({0x14, 0x07, 0x07, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01}), (Bytes{0x94, 0x03})) << "reference type";
+  EXPECT_EQ(Request({0x14, 0x08, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00}), (Bytes{0x94, 0x03})) << "byte count";
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00}), (Bytes{0x94, 0x03})) << "cut short";
+  // What the model refuses is passed on
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 199, 0x00, 0x02}), (Bytes{0x94, 0x02}));
+}
+
+TEST_F(CoreServer, AFileWriteThatTheModelRefusesIsAnException) {
+  model.file.resize(10);
+  EXPECT_EQ(Request({0x15, 0x0B, 0x06, 0x00, 0x04, 0x00, 0x09, 0x00, 0x02, 0x11, 0x11, 0x22, 0x22}),
+            (Bytes{0x95, 0x02}));
+  // A request whose layout is wrong is refused before the model sees any of it, also when its first record is fine
+  model.writes = 0;
+  EXPECT_EQ(Request({0x15, 0x12, 0x06, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x11, 0x11,  //
+                     0x07, 0x00, 0x04, 0x00, 0x02, 0x00, 0x01, 0x22, 0x22}),
+            (Bytes{0x95, 0x03}));
+  EXPECT_EQ(model.writes, 0);
+  EXPECT_EQ(model.file[1], 0);
 }

@@ -1,11 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #include "../core/data_model.hpp"
+#include "../core/device_id.hpp"
 #include "address_map.hpp"
 #include "address_span.hpp"
 #include "wire_format_options.hpp"
@@ -34,6 +38,11 @@ class RegisterBank : public core::DataModel {
   void AddFloatRange(uint16_t start_register, uint16_t register_count);
   bool SetFloat(size_t float_index, float value);
   void SetFifo(uint16_t address, std::vector<uint16_t> values) { fifos_[address] = std::move(values); }
+  /**
+   * @brief Set an object of the device identification (function code 43/14).
+   * @return false if the object number is reserved (7 to 0x7F) or the value is longer than fits in a response
+   */
+  bool SetDeviceIdObject(uint8_t object_id, std::string_view value);
 
   // core::DataModel
   ExceptionCode ReadCoils(uint16_t address, core::MutableBitView out) override;
@@ -48,6 +57,7 @@ class RegisterBank : public core::DataModel {
   ExceptionCode ReadExceptionStatus(uint8_t &status) override;
   ExceptionCode ReportServerId(core::ByteSpan out, size_t &size) override;
   ExceptionCode Diagnostics(uint16_t sub_function, core::ByteView data, core::ByteSpan out, size_t &size) override;
+  ExceptionCode ReadDeviceIdObject(uint8_t object_id, core::ByteView &value) override;
 
  private:
   uint8_t server_id_;
@@ -58,6 +68,7 @@ class RegisterBank : public core::DataModel {
   AddressMap<bool> discrete_inputs_{};
   std::unordered_map<uint16_t, std::vector<uint16_t>> fifos_{};
   std::unordered_map<uint32_t, std::vector<uint16_t>> file_records_{};  // key: file << 16 | record
+  std::map<uint8_t, std::string> device_id_{};
 
   // Registers holding 32-bit floats, kept as register values so any alignment reads back correctly
   uint16_t float_start_{0};

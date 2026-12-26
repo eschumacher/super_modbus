@@ -2,20 +2,26 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
+#include <string_view>
 #include <vector>
+#include "../core/framing.hpp"
 #include "../core/server.hpp"
+#include "../transport/byte_transport.hpp"
 #include "address_span.hpp"
 #include "register_bank.hpp"
 #include "wire_format_options.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
 /**
- * @brief Everything RtuSlave, TcpSlave and AsciiSlave have in common: an address, a RegisterBank and a core::Server.
+ * @brief What RtuSlave, AsciiSlave and TcpSlave have in common: a unit id and the registers and coils it serves.
  *
- * To serve your application's own data instead of a RegisterBank, implement core::DataModel and use
- * core::ServerSession.
+ * To serve your application's own data instead, implement core::DataModel and use core::ServerSession.
+ *
+ * **Threads.** A slave is not synchronized. Serving a request reads and writes the same values as the setters and
+ * getters here, so if one thread serves requests while another updates values, guard both with one mutex (lock it
+ * around Poll() or ProcessIncomingFrame() with a short wait, and around your own access).
  */
 class SlaveBase {
  public:
@@ -63,6 +69,41 @@ class SlaveBase {
     bank_.SetFifo(fifo_address, queue_data);
   }
 
+  /**
+   * @brief Say what the device is, for clients that ask with Read Device Identification (function code 43/14).
+   *
+   * `slave.SetDeviceIdentification(core::device_id::kVendorName, "Acme")`. Objects 0 (vendor name), 1 (product
+   * code) and 2 (revision) are mandatory once any is set; 3 to 6 are optional; 0x80 to 0xFF are your own. Until the
+   * first object is set, the slave answers such requests with "illegal function".
+   *
+   * @return false if the object number is reserved (7 to 0x7F) or the value is longer than 244 bytes
+   */
+  bool SetDeviceIdentification(uint8_t object_id, std::string_view value) {
+    return bank_.SetDeviceIdObject(object_id, value);
+  }
+
+  /**
+   * @brief Answer requests addressed to any unit id, not only this slave's own.
+   *
+   * A TCP slave answers its own unit id and 0 and 255, which TCP clients use for "the device at this address".
+   * Broadcasts on serial lines (unit 0) are executed and not answered either way.
+   */
+  void SetAcceptAnyUnitId(bool accept) noexcept { accept_any_unit_id_ = accept; }
+  [[nodiscard]] bool GetAcceptAnyUnitId() const noexcept { return accept_any_unit_id_; }
+
+  /**
+   * @brief Execute a request PDU (function code, then data) and return the response PDU.
+   *
+   * For requests that reach you some other way than through a ByteTransport. A request the slave refuses gives an
+   * exception response (function code + 0x80, exception code); whether to send a response at all (not to a
+   * broadcast) is up to the caller.
+   */
+  [[nodiscard]] std::vector<uint8_t> ProcessPdu(core::ByteView request) {
+    std::vector<uint8_t> response(core::kMaxPduSize);
+    response.resize(server_.ProcessPdu(bank_, request, response));
+    return response;
+  }
+
  protected:
   SlaveBase(uint8_t id, const WireFormatOptions &options)
       : id_(id),
@@ -74,16 +115,50 @@ class SlaveBase {
   SlaveBase &operator=(SlaveBase &&) = default;
   ~SlaveBase() = default;
 
-  /** @brief Execute a request PDU and return the response PDU. */
-  [[nodiscard]] std::vector<uint8_t> ExecutePdu(std::span<const uint8_t> request) {
-    std::vector<uint8_t> response(core::kMaxPduSize);
-    response.resize(server_.ProcessPdu(bank_, request, response));
-    return response;
-  }
-
   uint8_t id_;
   RegisterBank bank_;
   core::Server server_;
+  bool accept_any_unit_id_{false};
 };
+
+/**
+ * @brief A Modbus slave (server) for one way of framing: see RtuSlave, AsciiSlave and TcpSlave.
+ *
+ * It waits for requests inside the transport and has no sleep or polling loop of its own. RtuSlave over a TCP
+ * transport is RTU over TCP.
+ */
+template <typename Framing>
+class BasicSlave final : public SlaveBase {
+ public:
+  explicit BasicSlave(uint8_t unit_id, WireFormatOptions options = {})
+      : SlaveBase(unit_id, options) {}
+
+  /**
+   * @brief Serve one request, if one arrives within `wait_ms`.
+   *
+   * With `wait_ms` 0 this returns at once when no request is waiting, so it can be called from a loop that has other
+   * work to do. A thread that only serves requests passes a longer wait (or kWaitForever) and needs no sleep of its
+   * own: it is woken by the transport the moment a request arrives.
+   *
+   * Once the first bytes of a request are there, the rest of it has 100 ms to arrive.
+   *
+   * @param transport Where requests come from and replies go to
+   * @param wait_ms How long to wait for a request to start: 0 does not wait, kWaitForever has no limit
+   * @return true if a request was executed (a broadcast is executed without a reply); false if none arrived, it was
+   *         invalid or meant for another unit, or the reply could not be written
+   */
+  bool Poll(ByteTransport &transport, uint32_t wait_ms = 0);
+
+  /**
+   * @brief Serve one request that arrives completely within `timeout_ms`.
+   * @param timeout_ms For the whole request frame; 0 = no limit
+   * @return As Poll()
+   */
+  bool ProcessIncomingFrame(ByteTransport &transport, uint32_t timeout_ms = 1000);
+};
+
+extern template class BasicSlave<core::RtuFraming>;
+extern template class BasicSlave<core::AsciiFraming>;
+extern template class BasicSlave<core::MbapFraming>;
 
 }  // namespace supermb

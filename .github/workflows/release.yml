@@ -1,0 +1,77 @@
+name: Release
+
+# Runs when a version tag is pushed:
+#   git tag v0.2.0 && git push origin v0.2.0
+# It checks that the tag, CMakeLists.txt and CHANGELOG.md agree, builds and tests, creates the GitHub release with
+# that version's changelog section as its notes, and publishes the API documentation to GitHub Pages.
+#
+# The documentation job needs GitHub Pages to be enabled for the repository, with "GitHub Actions" as its source
+# (Settings > Pages). Without that the release is still created; only the documentation job fails.
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Create release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Check that the tag, CMakeLists.txt and CHANGELOG.md agree
+      run: bash scripts/check_version.sh "$GITHUB_REF_NAME"
+
+    - name: Build and test
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
+        cmake --build build -j$(nproc)
+        ctest --test-dir build --output-on-failure
+
+    - name: Package
+      run: |
+        cd build
+        cpack -G TGZ
+
+    - name: Create the GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        bash scripts/check_version.sh --notes > release-notes.md
+        gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md build/*.tar.gz
+
+  documentation:
+    name: Publish documentation
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Doxygen
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y doxygen graphviz
+
+    - name: Generate documentation
+      run: bash scripts/build_docs.sh
+
+    - uses: actions/configure-pages@v6
+
+    - uses: actions/upload-pages-artifact@v5
+      with:
+        path: docs/html
+
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v5

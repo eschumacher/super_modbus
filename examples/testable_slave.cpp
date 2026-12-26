@@ -15,12 +15,12 @@
  */
 
 #include <iostream>
-#include <thread>
-#include <chrono>
 #include <csignal>
 #include <cstdlib>
-#include "serial_transport.hpp"
+#include <string>
+#include <vector>
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 
 // Global flag for graceful shutdown
 volatile bool g_running = true;
@@ -58,7 +58,7 @@ int main(int argc, const char *argv[]) {
   std::signal(SIGINT, signal_handler);
   std::signal(SIGTERM, signal_handler);
 
-  supermb::SerialTransport transport(port, baud_rate);
+  supermb::SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: cannot open " << port << "\n";
     return 1;
@@ -86,6 +86,11 @@ int main(int argc, const char *argv[]) {
   // Set up FIFO queue at address 0
   std::vector<uint16_t> fifo_data{0x1111, 0x2222, 0x3333, 0x4444};
   slave.SetFIFOQueue(0, fifo_data);
+  slave.SetDeviceIdentification(supermb::core::device_id::kVendorName, "Super Modbus");
+  slave.SetDeviceIdentification(supermb::core::device_id::kProductCode, "testable_slave");
+  slave.SetDeviceIdentification(supermb::core::device_id::kMajorMinorRevision, "1.0");
+  slave.SetDeviceIdentification(supermb::core::device_id::kModelName, std::string(200, 'm'));  // fills a response
+  slave.SetDeviceIdentification(0x80, std::string(100, 'x'));                                  // needs a second
   std::cout << "  FIFO Queue at address 0: " << fifo_data.size() << " entries\n";
 
   std::cout << "\n";
@@ -114,13 +119,13 @@ int main(int argc, const char *argv[]) {
   // Poll loop
   uint32_t request_count = 0;
   while (g_running) {
-    if (slave.Poll(transport)) {
+    // Waits in the transport for up to 100 ms, so a request is served the moment it arrives
+    if (slave.Poll(transport, 100)) {
       ++request_count;
       if (request_count % 10 == 0) {
         std::cout << "Processed " << request_count << " requests\n";
       }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
   std::cout << "\nShutting down...\n";

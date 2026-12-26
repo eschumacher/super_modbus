@@ -1,3 +1,5 @@
 .cache
 build/
 build-*/
+docs/
+Doxyfile

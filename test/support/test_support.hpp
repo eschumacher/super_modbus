@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
-#include <span>
 #include <vector>
 #include "super_modbus/ascii/ascii_master.hpp"
 #include "super_modbus/ascii/ascii_slave.hpp"
@@ -25,26 +24,26 @@ using Bytes = std::vector<uint8_t>;
  *
  * An empty reply stands for a request that is never answered.
  */
-class ScriptedTransport : public ByteTransport {
+class ScriptedTransport : public PollingTransport {
  public:
   std::vector<Bytes> replies;
   std::vector<Bytes> written;
   bool fail_write{false};
   bool fail_flush{false};
+  bool closed{false};                                // the other side has closed the connection
   size_t chunk{std::numeric_limits<size_t>::max()};  // most bytes one Read() returns
 
   /** @brief Make bytes readable right away, as if the other side had sent them unasked. */
   void Receive(const Bytes &bytes) { rx_.insert(rx_.end(), bytes.begin(), bytes.end()); }
 
-  int Read(std::span<uint8_t> buffer) override {
+  int ReadAvailable(core::ByteSpan buffer) override {
     const size_t count = std::min({buffer.size(), rx_.size(), chunk});
     std::copy_n(rx_.begin(), count, buffer.begin());
     rx_.erase(rx_.begin(), rx_.begin() + static_cast<std::ptrdiff_t>(count));
-    return static_cast<int>(count);
+    return count == 0 && closed ? -1 : static_cast<int>(count);
   }
-  bool HasData() const override { return !rx_.empty(); }
-  size_t AvailableBytes() const override { return rx_.size(); }
-  int Write(std::span<const uint8_t> data) override {
+  bool HasData() const { return !rx_.empty(); }
+  int Write(core::ByteView data) override {
     if (fail_write) {
       return 0;
     }
@@ -95,28 +94,8 @@ struct ProtocolBase {
   }
 };
 
-struct Rtu : ProtocolBase<RtuMaster, RtuSlave, core::RtuFraming> {
-  /** @brief Run a request PDU through Slave::Process() and return the response PDU. */
-  template <typename SlaveT>
-  static Bytes Execute(SlaveT &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    RtuRequest request({unit_id, static_cast<FunctionCode>(pdu[0])});
-    request.SetRawData(std::span<const uint8_t>(pdu).subspan(1));
-    return slave.Process(request).ToPdu();
-  }
-};
-
-struct Ascii : ProtocolBase<AsciiMaster, AsciiSlave, core::AsciiFraming> {
-  static Bytes Execute(AsciiSlave &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    return Rtu::Execute(slave, pdu, unit_id);
-  }
-};
-
-struct Tcp : ProtocolBase<TcpMaster, TcpSlave, core::MbapFraming> {
-  static Bytes Execute(TcpSlave &slave, const Bytes &pdu, uint8_t unit_id = 1) {
-    TcpRequest request({1, unit_id, static_cast<FunctionCode>(pdu[0])});
-    request.SetRawData(std::span<const uint8_t>(pdu).subspan(1));
-    return slave.Process(request).ToPdu();
-  }
-};
+struct Rtu : ProtocolBase<RtuMaster, RtuSlave, core::RtuFraming> {};
+struct Ascii : ProtocolBase<AsciiMaster, AsciiSlave, core::AsciiFraming> {};
+struct Tcp : ProtocolBase<TcpMaster, TcpSlave, core::MbapFraming> {};
 
 }  // namespace supermb::test

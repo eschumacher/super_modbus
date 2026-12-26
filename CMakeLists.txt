@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15.0)
-project(super-modbus VERSION 0.2.0 LANGUAGES C CXX)
+project(super-modbus VERSION 0.3.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -48,21 +48,13 @@ target_include_directories(${PROJECT_NAME}-core
 add_library(${PROJECT_NAME}-lib
     STATIC
     src/common/master_base.cpp
-    src/common/modbus_request.cpp
     src/common/register_bank.cpp
-    src/rtu/rtu_slave.cpp
-    src/rtu/rtu_frame.cpp
-    src/rtu/rtu_master.cpp
-    src/ascii/ascii_frame.cpp
-    src/ascii/ascii_master.cpp
-    src/ascii/ascii_slave.cpp
-    src/tcp/tcp_slave.cpp
-    src/tcp/tcp_frame.cpp
-    src/tcp/tcp_master.cpp
+    src/common/slave_base.cpp
+    src/transport/polling_transport.cpp
 )
 
 add_library(${PROJECT_NAME}::${PROJECT_NAME}-lib ALIAS ${PROJECT_NAME}-lib)
-target_compile_features(${PROJECT_NAME}-lib PUBLIC cxx_std_20)
+target_compile_features(${PROJECT_NAME}-lib PUBLIC cxx_std_17)
 target_link_libraries(${PROJECT_NAME}-lib PUBLIC ${PROJECT_NAME}-core)
 
 target_include_directories(${PROJECT_NAME}-lib
@@ -72,10 +64,40 @@ target_include_directories(${PROJECT_NAME}-lib
 )
 super_modbus_warnings(${PROJECT_NAME}-lib)
 
+###############################
+# super-modbus-transports
+###############################
+# TCP, UDP and serial-port transports for the systems that have them. They are a library of their own so that
+# the Modbus classes above stay free of any operating system.
+option(SUPER_MODBUS_TRANSPORTS "Build the TCP, UDP and serial transports (Linux, macOS, BSD, Windows)" ON)
+set(SUPER_MODBUS_INSTALL_TARGETS ${PROJECT_NAME}-lib ${PROJECT_NAME}-core)
+if (SUPER_MODBUS_TRANSPORTS AND (WIN32 OR UNIX))
+    add_library(${PROJECT_NAME}-transports
+        STATIC
+        src/transport/os_socket.cpp
+        src/transport/tcp_transport.cpp
+        src/transport/udp_transport.cpp
+    )
+    if (WIN32)
+        target_sources(${PROJECT_NAME}-transports PRIVATE src/transport/serial_windows.cpp)
+        target_link_libraries(${PROJECT_NAME}-transports PUBLIC ws2_32)
+    else()
+        target_sources(${PROJECT_NAME}-transports PRIVATE src/transport/serial_posix.cpp)
+    endif()
+    add_library(${PROJECT_NAME}::${PROJECT_NAME}-transports ALIAS ${PROJECT_NAME}-transports)
+    target_link_libraries(${PROJECT_NAME}-transports PUBLIC ${PROJECT_NAME}-lib)
+    target_include_directories(${PROJECT_NAME}-transports PRIVATE src/)
+    super_modbus_warnings(${PROJECT_NAME}-transports)
+    list(APPEND SUPER_MODBUS_INSTALL_TARGETS ${PROJECT_NAME}-transports)
+    set(SUPER_MODBUS_HAS_TRANSPORTS ON)
+else()
+    set(SUPER_MODBUS_HAS_TRANSPORTS OFF)
+endif()
+
 ###################################
 # Install targets
 ###################################
-install(TARGETS ${PROJECT_NAME}-lib ${PROJECT_NAME}-core
+install(TARGETS ${SUPER_MODBUS_INSTALL_TARGETS}
     EXPORT super-modbus-targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -130,19 +152,32 @@ if (BUILD_EXAMPLES)
     target_link_libraries(example_loopback PRIVATE ${PROJECT_NAME}-lib)
     super_modbus_warnings(example_loopback)
 
-    # The rest use POSIX sockets or serial ports (see examples/*_transport.hpp)
-    # The transports in examples/ are written for Linux (sockets, termios), so the programs that use them are too
+    # These two run their own poll() loop around the core, to show how that is done
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(example_event_loop examples/example_event_loop.cpp)
+        target_link_libraries(example_event_loop PRIVATE ${PROJECT_NAME}-core)
+        set_target_properties(example_event_loop PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
+        super_modbus_warnings(example_event_loop)
+
         add_executable(example_tcp_server examples/example_tcp_server.cpp)
         target_link_libraries(example_tcp_server PRIVATE ${PROJECT_NAME}-core)
         set_target_properties(example_tcp_server PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS OFF)
         super_modbus_warnings(example_tcp_server)
+    endif()
 
+    # An event loop around the core again, with the library's transports for the sockets and the serial port
+    if (SUPER_MODBUS_HAS_TRANSPORTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(example_gateway examples/example_gateway.cpp)
+        target_link_libraries(example_gateway PRIVATE ${PROJECT_NAME}-transports)
+        super_modbus_warnings(example_gateway)
+    endif()
+
+    # The blocking classes over the library's own TCP and serial transports
+    if (SUPER_MODBUS_HAS_TRANSPORTS)
         foreach (example example_master example_slave testable_slave testable_tcp_slave example_virtual_port_test
                          test_master_comprehensive)
             add_executable(${example} examples/${example}.cpp)
-            target_link_libraries(${example} PRIVATE ${PROJECT_NAME}-lib)
-            target_include_directories(${example} PRIVATE examples/)
+            target_link_libraries(${example} PRIVATE ${PROJECT_NAME}-transports)
             super_modbus_warnings(${example})
         endforeach()
     endif()
@@ -171,6 +206,16 @@ endif()
 option(BUILD_FUZZERS "Build the libFuzzer targets in fuzz/ (needs Clang)" OFF)
 if (BUILD_FUZZERS)
     add_subdirectory(fuzz)
+endif()
+
+###################################
+# Benchmarks
+###################################
+option(BUILD_BENCHMARKS "Build the latency benchmark in bench/ (Linux)" OFF)
+if (BUILD_BENCHMARKS)
+    add_executable(bench_latency bench/bench_latency.cpp)
+    target_link_libraries(bench_latency PRIVATE ${PROJECT_NAME}-transports)
+    super_modbus_warnings(bench_latency)
 endif()
 
 ###############################

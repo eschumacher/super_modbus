@@ -9,30 +9,34 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 
 - **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
+- **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
 - **Modbus ASCII Support**: ASCII hex framing with LRC (same PDU as RTU)
-- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpClientTransport` (see `examples/udp_transport.hpp`)
-- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with a TCP `ByteTransport` (e.g. `TcpConnectionTransport`)
+- **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpTransport`
+- **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with `TcpTransport`
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
-- **Modern C++20**: The blocking classes use modern C++ features for type safety and performance
+- **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: 530+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: close to 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows, macOS and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
 Everything that is Modbus lives in one portable core that performs no I/O. The blocking classes are a thin layer on top.
 
-```
+```text
 ┌───────────────────────────────────────────────────────────┐
-│ Blocking classes (C++20)                                  │
+│ Transports (optional; Linux, macOS, Windows)              │
+│ TcpTransport, TcpListener, UdpTransport, SerialTransport  │
+├───────────────────────────────────────────────────────────┤
+│ Blocking classes (C++17)                                  │
 │ RtuMaster/Slave, AsciiMaster/Slave, TcpMaster/Slave       │
-│ over your ByteTransport                                   │
+│ over any ByteTransport: one of the above, or your own     │
 ├───────────────────────────────────────────────────────────┤
 │ Portable core (C++11, header-only, supermb::core)         │
-│   ClientSession<Framing>   ServerSession<Framing>         │
+│   Client<Framing>          ServerSession<Framing>         │
 │   RtuFraming, AsciiFraming, MbapFraming (TCP, UDP)        │
 │   Requests, responses, and Server + your DataModel        │
 └───────────────────────────────────────────────────────────┘
@@ -40,7 +44,8 @@ Everything that is Modbus lives in one portable core that performs no I/O. The b
 
 | Use | When |
 |---|---|
-| Blocking classes | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Blocking classes + transports | You have an OS and want `master.ReadHoldingRegisters(...)` to just work |
+| Blocking classes + your own transport | You have threads and a way to wait for bytes, but not one of these operating systems (an RTOS, a vendor's serial driver, a radio) |
 | Core | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, or your own data storage |
 
 ### Portable core
@@ -79,167 +84,191 @@ void on_receive(const uint8_t *bytes, size_t size) {
 
 On serial lines, also call `server.NotifyIdle(reply)` when nothing has arrived for a few milliseconds, so that a corrupted request cannot hold back the next one.
 
-A client is symmetric: build a request with `BuildReadRequest()` and friends, start it with `ClientSession::Begin()`, then call `Poll(received, now_ms)` until it stops returning `Status::kPending`. See `examples/example_core.cpp` for a complete program.
+A client never waits either. You start requests, hand over what arrives and the time, and hear how each request ended, through a callback or by polling:
+
+```cpp
+Client<MbapFraming> client;                      // RtuFraming, AsciiFraming: the same code
+uint8_t frame[MbapFraming::kMaxAduSize];
+
+void OnRegisters(void *context, const Reply &reply) {
+  if (reply.status == Status::kOk) {
+    use(reply.Registers());                      // valid until this function returns
+  }                                              // otherwise: kException (reply.exception), kTimeout, ...
+}
+
+// Start a request: nothing is sent or awaited here, you get the bytes to send
+Started started = client.Start(Request::ReadHoldingRegisters(1, 0, 10), frame, now_ms, &OnRegisters, context);
+if (started.size != 0) {
+  send(frame, started.size);
+}
+
+// Whenever bytes arrive, and whenever the timer below fires
+client.Process(ByteView(bytes, count), now_ms);  // calls OnRegisters when the request has ended
+
+// How long to wait if nothing arrives: until the earliest request times out
+uint32_t wait_ms;
+if (client.NextTimeout(now_ms, wait_ms)) {
+  arm_timer(wait_ms);
+}
+```
+
+- A response is reported with the byte that completes it. Nothing in the library sleeps, polls a clock or waits for a silent line, so it adds no latency of its own: `bench/bench_latency` measures the event-driven client within a few microseconds of a plain socket echo.
+- Over TCP and UDP several requests can be outstanding at once (eight by default, `Client<MbapFraming, N>` for another number), and responses are matched by transaction id in whatever order they arrive. On a serial line, where the protocol allows one request at a time, `Start()` answers `Status::kBusy` until the previous request has been reported.
+- Without a callback, call `client.Poll(in, now_ms, reply)` until it returns false: it hands out the same replies one at a time.
+- Every request that was started is reported exactly once: with its response, an exception, a timeout, or the status given to `Abort()` when the connection is lost.
+- The response is checked against the request before it is reported as `kOk` (quantity, byte counts, the echo of a write), and `Reply` gives typed access to it: `Registers()`, `Bits()`, `Data()`, `ExceptionStatus()`, `EventCounter()`.
+
+`examples/example_core.cpp` is a complete program, and `examples/example_event_loop.cpp` runs a client with pipelined requests and timeouts in a single-threaded `poll()` loop.
 
 ## Quick Start
 
-### Using as a Master/Client (RTU)
+### Master (client)
+
+`RtuMaster`, `AsciiMaster` and `TcpMaster` offer the same calls; only the framing differs.
 
 ```cpp
-#include "super_modbus/rtu/rtu_master.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
+#include "super_modbus/tcp/tcp_master.hpp"   // or rtu/rtu_master.hpp, ascii/ascii_master.hpp
 
-// Create a transport (implement your own ByteTransport for serial/TCP/etc.)
-supermb::MemoryTransport transport;  // For testing; use your own transport in production
-supermb::RtuMaster master(transport);
+#include "super_modbus/transport/tcp_transport.hpp"
+
+auto transport = supermb::TcpTransport::Connect("192.168.1.20", 502);   // or SerialTransport, UdpTransport, your own
+supermb::TcpMaster master(transport);
 
 // How long to wait for an answer, and how often to ask again when none (or a damaged one) arrives
 master.SetTimeout(500);  // ms; the default is 1000
 master.SetRetries(2);    // the default is 0. Device exceptions are answers and are never retried.
 
-// Read holding registers from slave ID 1
-auto registers = master.ReadHoldingRegisters(1, 0, 10);
-if (registers.has_value()) {
+// Every call returns a Result: the value, or the reason there is none
+auto registers = master.ReadHoldingRegisters(1, 0, 10);   // unit 1, address 0, 10 registers
+if (registers) {
     for (uint16_t value : *registers) {
         // Registers are uint16_t, as on the wire. Cast to int16_t where the device defines one as signed.
     }
+} else if (registers.status() == supermb::core::Status::kException) {
+    supermb::ExceptionCode code = registers.exception();   // the device refused: illegal address, busy, ...
+} else {
+    supermb::core::Status why = registers.status();        // kTimeout, kTransportError, kMalformedResponse, ...
 }
 
-// Write a single register
-bool success = master.WriteSingleRegister(1, 0, 42);
-
-// Find out why something failed: timeout, device exception, malformed response, ...
-if (!success && master.GetLastStatus() == supermb::core::Status::kException) {
-    supermb::ExceptionCode code = master.GetLastException();
+// Writes return a Result too
+if (!master.WriteSingleRegister(1, 0, 42)) {
+    // not written
 }
-
-// Read coils
-auto coils = master.ReadCoils(1, 0, 8);
-if (coils.has_value()) {
-    // Process coil values
-}
-
-// Write multiple registers
 std::vector<uint16_t> values = {100, 200, 300};
-bool success = master.WriteMultipleRegisters(1, 0, values);
-```
+auto written = master.WriteMultipleRegisters(1, 0, values);
 
-### Using as a Master/Client (TCP)
+auto coils = master.ReadCoils(1, 0, 8);                    // Result<std::vector<bool>>
 
-```cpp
-#include "super_modbus/tcp/tcp_master.hpp"
-#include "super_modbus/transport/memory_transport.hpp"
-
-// Create a transport (implement your own ByteTransport for TCP sockets)
-supermb::MemoryTransport transport;  // For testing; use your own TCP transport in production
-supermb::TcpMaster master(transport);
-
-// Read holding registers from unit ID 1
-auto registers = master.ReadHoldingRegisters(1, 0, 10);
-if (registers.has_value()) {
-    for (uint16_t value : *registers) {
-        // Process register value
-    }
+// What the device says it is (function code 43/14)
+if (auto id = master.ReadDeviceIdentification(1)) {
+    std::string vendor = id->Get(supermb::core::device_id::kVendorName);
 }
 
-// Write a single register
-bool success = master.WriteSingleRegister(1, 0, 42);
+// Anything the typed calls do not offer, such as a vendor's function code: send the PDU, get the response PDU
+const uint8_t pdu[] = {0x41, 0x01, 0x02};
+auto response = master.Execute(supermb::core::Request::Pdu(1, pdu));
 ```
 
-`examples/tcp_transport.hpp` has a socket transport for Linux, and `examples/example_master.cpp` is a complete program.
+A call waits in the transport for at most the timeout and returns as soon as the response is there; nothing sleeps. `examples/example_master.cpp` is a complete program.
 
-### Using as a Slave/Server (RTU)
-
-```cpp
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/rtu/rtu_frame.hpp"
-
-// Create a slave device
-supermb::RtuSlave slave(1);  // Slave ID = 1
-
-// Add register ranges
-slave.AddHoldingRegisters({0, 100});  // Addresses 0-99
-slave.AddInputRegisters({0, 50});     // Addresses 0-49
-
-// Process incoming request (from decoded frame)
-auto request = supermb::RtuFrame::DecodeRequest(frame_bytes);
-if (request.has_value()) {
-    auto response = slave.Process(*request);
-    auto response_frame = supermb::RtuFrame::EncodeResponse(response);
-    // Send response_frame to transport
-}
-```
-
-### Using as a Slave/Server (TCP)
+### Slave (server)
 
 ```cpp
-#include "super_modbus/tcp/tcp_slave.hpp"
-#include "super_modbus/tcp/tcp_frame.hpp"
+#include "super_modbus/tcp/tcp_slave.hpp"    // or rtu/rtu_slave.hpp, ascii/ascii_slave.hpp
 
-// Create a slave device
-supermb::TcpSlave slave(1);  // Unit ID = 1
+supermb::TcpSlave slave(1);           // unit id 1
 
-// Add register ranges
-slave.AddHoldingRegisters({0, 100});  // Addresses 0-99
-slave.AddInputRegisters({0, 50});     // Addresses 0-49
+// What it serves
+slave.AddHoldingRegisters({0, 100});  // addresses 0-99
+slave.AddInputRegisters({0, 50});
+slave.AddCoils({0, 16});
+slave.SetInputRegister(0, 215);       // your application updates the values
+slave.SetDeviceIdentification(supermb::core::device_id::kVendorName, "Acme");   // optional: what it says it is
 
-// Process incoming request (from decoded frame)
-auto request = supermb::TcpFrame::DecodeRequest(frame_bytes);
-if (request.has_value()) {
-    auto response = slave.Process(*request);
-    auto response_frame = supermb::TcpFrame::EncodeResponse(response);
-    // Send response_frame to transport
+// Serve requests. In a thread of its own, wait in the transport: no sleep needed
+while (running) {
+    slave.Poll(transport, 100);       // serves a request the moment it arrives, or returns after 100 ms
 }
 
-// Or use polling for automatic frame processing
-slave.Poll(transport);  // Checks for incoming frames and processes them
+// Or from a loop that has other work to do: returns at once if no request is waiting
+slave.Poll(transport);
 ```
 
 Unit ids over TCP: a TCP slave answers its own unit id and also 0 and 255, which TCP clients use to mean "the device at this address". Call `slave.SetAcceptAnyUnitId(true)` to answer every unit id. (On a serial line, unit 0 is a broadcast: the request is executed and never answered.)
 
-Raw requests and responses: `master.SendRequest()` returns a response whose `IsException()` says whether the device refused, with the reason in `GetExceptionCode()` (`ExceptionCode::kNone` on success).
+If requests reach you some other way than through a `ByteTransport`, `slave.ProcessPdu(request_pdu)` executes a request PDU and returns the response PDU. To serve your application's own data rather than the slave's register storage, or to stay out of blocking calls altogether, use `core::ServerSession` with your own `core::DataModel` ([portable core](#portable-core)).
+
+Threads: masters and slaves are not synchronized. Use a master from one thread at a time. If one thread serves a slave while another updates its values, guard both with one mutex.
 
 To include everything at once: `#include "super_modbus/super_modbus.hpp"`.
 
-### Implementing Custom Transport
+### Transports for TCP, UDP and serial ports
 
-The library intentionally does not include platform-specific transport implementations (serial ports, TCP sockets, etc.). Instead, you implement the `ByteTransport` interface for your specific communication mechanism. This keeps the library portable and allows you to use any I/O mechanism you prefer.
+`super-modbus-transports` is a separate small library with `ByteTransport` implementations for Linux, macOS and Windows. Nothing else depends on it: the core and the blocking classes build without it (`-DSUPER_MODBUS_TRANSPORTS=OFF`, and automatically on other systems).
 
 ```cpp
-#include "super_modbus/transport/byte_reader.hpp"
-#include "super_modbus/transport/byte_writer.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
+#include "super_modbus/transport/tcp_transport.hpp"
+#include "super_modbus/transport/udp_transport.hpp"
 
-// Example: Serial port transport (you provide the serial port implementation)
+// Client side
+auto tcp = supermb::TcpTransport::Connect("plc.example", 502, 3000);   // name or address, port, connect timeout in ms
+supermb::SerialTransport serial("/dev/ttyUSB0", 19200);                // 8E1 by default; "COM3" on Windows
+supermb::SerialTransport other("/dev/ttyUSB1", 9600, 'N', 8, 2);       // parity, data bits, stop bits
+auto udp = supermb::UdpTransport::Connect("192.168.1.20", 502);        // use it with TcpMaster
+if (!tcp.IsOpen()) { /* could not connect */ }
+
+// Server side
+supermb::TcpListener listener("0.0.0.0", 502);
+supermb::TcpSlave slave(1);
+while (running) {
+    supermb::TcpTransport client = listener.Accept(100);   // waits up to 100 ms; not open if nobody came
+    while (running && client.IsOpen()) {                   // closed when the client leaves
+        slave.Poll(client, 100);
+    }
+}
+```
+
+All of them wait for bytes in the operating system (`poll`, `select`, serial port timeouts), so nothing sleeps and a reply is seen the moment it arrives. Sockets have `TCP_NODELAY` set and never raise `SIGPIPE`. `Handle()` gives you the socket for your own event loop. They are tested against the real operating system on Linux, macOS and Windows in CI, with one exception: CI has no serial ports on Windows, so `SerialTransport` is only compiled there, not run.
+
+For many TCP clients at once, either give each connection a thread and a `TcpTransport`, or use the core's `ServerSession` in one event loop (`examples/example_tcp_server.cpp`).
+
+### Implementing Custom Transport
+
+For anything else (an RTOS, a vendor's UART driver, TLS, a radio, a test double), implement the `ByteTransport` interface. A transport is two functions (three if it buffers what it writes):
+
+```cpp
+#include "super_modbus/transport/byte_transport.hpp"
+
 class MySerialTransport : public supermb::ByteTransport {
 public:
-    int Read(std::span<uint8_t> buffer) override {
-        // Read bytes from your serial port implementation
+    // Return what has arrived, waiting up to timeout_ms for the first byte.
+    // 0 = nothing arrived in time, negative = failed or closed by the other side.
+    int Read(supermb::core::ByteSpan buffer, uint32_t timeout_ms) override {
+        if (!your_serial_wait_readable(timeout_ms)) {   // poll(), select(), a semaphore given by the receive interrupt, ...
+            return 0;
+        }
         return your_serial_read(buffer.data(), buffer.size());
     }
 
-    int Write(std::span<uint8_t const> data) override {
-        // Write bytes to your serial port implementation
+    int Write(supermb::core::ByteView data) override {
         return your_serial_write(data.data(), data.size());
     }
 
-    bool Flush() override {
-        // Flush serial port buffers
+    bool Flush() override {   // optional
         return your_serial_flush();
-    }
-
-    bool HasData() const override {
-        // Check if data is available
-        return your_serial_has_data();
-    }
-
-    size_t AvailableBytes() const override {
-        // Return number of bytes available
-        return your_serial_available();
     }
 };
 ```
 
-The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `examples/udp_transport.hpp`.
+**Where the blocking classes wait.** They have no sleep and no polling loop of their own: whenever they need bytes, they call `Read()` with the time that is left, and the transport waits in the operating system. A reply is therefore processed the moment it arrives. `timeout_ms` is `0` for "do not wait" and `supermb::kWaitForever` for "no limit". `src/transport/os_socket.cpp` shows the wait for a POSIX file descriptor and for a Windows socket.
+
+- A master waits for at most its timeout (`SetTimeout()`, default 1000 ms).
+- `slave.Poll(transport)` returns at once if no request is waiting, for loops that have other work to do. `slave.Poll(transport, wait_ms)` waits up to `wait_ms` for a request, so a thread that only serves requests needs no sleep: `while (running) slave.Poll(transport, 100);`
+- If your platform has nothing to wait on, derive from `supermb::PollingTransport` and implement `ReadAvailable()` (return what has arrived, without waiting). It then waits by asking again every millisecond, which costs up to a millisecond per exchange; it is the only place in the library that sleeps.
+- If you do not want any call to block, use the event-driven `core::Client` and `core::ServerSession` of the [portable core](#portable-core), which never wait at all.
+
+The library reads a frame in several small pieces. If your medium delivers whole messages (UDP, radio, USB), keep the part of a message that did not fit in `buffer` for the next `Read()`; see `src/transport/udp_transport.cpp`.
 
 The `MemoryTransport` class is provided for testing purposes only.
 
@@ -279,6 +308,7 @@ All standard Modbus function codes are implemented in both RTU and TCP variants 
 - **FC 22**: Mask Write Register
 - **FC 23**: Read/Write Multiple Registers
 - **FC 24**: Read FIFO Queue
+- **FC 43 / MEI 14**: Read Device Identification (basic, regular and extended objects, stream and individual access)
 
 All function codes are fully tested with comprehensive test coverage for RTU, TCP, and ASCII implementations.
 
@@ -287,7 +317,7 @@ All function codes are fully tested with comprehensive test coverage for RTU, TC
 ### Prerequisites
 
 - CMake 3.15 or higher
-- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+); C++11 is enough for the portable core
+- C++17 compatible compiler (CI builds with GCC 9 and later, Clang 14 and later, Apple Clang and MSVC 2022); C++11 is enough for the portable core
 - Make or Ninja
 
 ### Quick Build
@@ -311,9 +341,16 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
 # Release build without examples
 cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=OFF
 
+# Without the TCP, UDP and serial transports (they are also left out on systems other than Linux, macOS, Windows)
+cmake .. -DSUPER_MODBUS_TRANSPORTS=OFF
+
+# For Windows from Linux, with MinGW-w64
+cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchains/mingw-w64-x86_64.cmake -DBUILD_TESTS=OFF
+
 # Build specific targets
 cd build
 make super-modbus-lib          # Just the library
+make super-modbus-transports   # ... and the TCP, UDP and serial transports
 make example_master            # Master example
 make example_slave             # Slave example
 make example_loopback         # Loopback example
@@ -337,8 +374,9 @@ Headers are installed to `include/super_modbus/`, the library to `lib/`.
 find_package(super-modbus REQUIRED)        # installed, or:
 add_subdirectory(third_party/super_modbus) # vendored (tests and examples are then off by default)
 
-target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)   # blocking classes, C++20
-target_link_libraries(app PRIVATE super-modbus::super-modbus-core)  # portable core only, C++11
+target_link_libraries(app PRIVATE super-modbus::super-modbus-transports)  # blocking classes + TCP, UDP, serial
+target_link_libraries(app PRIVATE super-modbus::super-modbus-lib)         # blocking classes, C++17
+target_link_libraries(app PRIVATE super-modbus::super-modbus-core)        # portable core only, C++11
 ```
 
 Without CMake, the core needs nothing but `include/` on the include path.
@@ -360,6 +398,9 @@ make
 # Run examples
 ./example_core                            # portable core: client and server through two buffers
 ./example_bare_metal                      # portable core: RTU server as firmware would write it (simulated on a PC)
+./example_event_loop                      # portable core: TCP client in a poll() loop, pipelined requests, no sleeps
+./example_gateway                         # TCP to RTU gateway in one thread (here: on a simulated serial line)
+./example_gateway /dev/ttyUSB0 19200 1502 # ... and on a real one
 ./example_loopback                        # blocking master and slave in one process
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients on the core alone
@@ -369,19 +410,30 @@ make
 ./testable_tcp_slave 127.0.0.1 5502 1     # TCP slave (test with mbpoll -m tcp ...)
 ```
 
-[`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and describes the serial, TCP and UDP transports in `examples/` that you can copy. The programs that open sockets or serial ports are built on Linux only.
+[`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and how to write a transport of your own. The blocking examples build wherever the transports do (Linux, macOS, Windows); `example_event_loop` and `example_tcp_server` run their own `poll()` loop and are built on Linux only.
 
 ## Testing
 
 ### Unit Tests
 
-The test suite has 530+ tests and runs in a few seconds:
-- `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
+The test suite has close to 500 tests and runs in a few seconds:
+
+- `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation. These tests reach 98.9% of the core's branches; what is left are checks that no caller can fail. CI fails below 97%.
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
 - `test/transport/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
-- `test/rtu/`, `test/ascii/`, `test/tcp/`: frames, edge cases, broadcast, file records, FIFO queues, event logs
+- `test/transport/test_os_transports.cpp`: the TCP, UDP and serial transports against real sockets and pseudo-terminals
+- `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
+
+CI runs the suite with GCC and Clang, with sanitizers and Valgrind, on Windows and macOS, and on s390x under QEMU. The last is a big-endian machine: registers are big-endian on the wire, so a byte-order mistake can go unnoticed on the little-endian machines everything else runs on. To do the same locally:
+
+```bash
+sudo apt-get install g++-s390x-linux-gnu qemu-user
+cmake -S . -B build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/s390x-linux-gnu.cmake -DBUILD_TESTS=ON
+cmake --build build-s390x -j$(nproc) && ctest --test-dir build-s390x
+```
 
 Run tests with:
+
 ```bash
 cd build
 ctest --output-on-failure
@@ -389,15 +441,15 @@ ctest --output-on-failure
 
 ### Fuzzing
 
-`fuzz/` has libFuzzer targets for everything that parses bytes from the wire: the server side of the core (`fuzz_server`), the client side (`fuzz_client`), and the frame and request classes (`fuzz_frames`). They run with AddressSanitizer and UndefinedBehaviorSanitizer and need Clang:
+`fuzz/` has libFuzzer targets for everything that parses bytes from the wire: the server side of the core (`fuzz_server`), the client (`fuzz_event_client`), the response parsers (`fuzz_parsers`), and the blocking masters and slaves (`fuzz_blocking`). They run with AddressSanitizer and UndefinedBehaviorSanitizer and need Clang:
 
 ```bash
 CC=clang CXX=clang++ cmake -S . -B build-fuzz -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
 cmake --build build-fuzz -j
-mkdir -p corpus && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 corpus
+mkdir -p found && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 found fuzz/corpus/fuzz_server
 ```
 
-CI runs each target for a minute on every push.
+`fuzz/corpus` holds, for each target, a small set of inputs that reaches everything the fuzzers have reached so far (about 320 files, 50 KB). Fuzzing starts from it, in CI for a minute per target on every push. The ordinary tests replay it too (`ctest -R FuzzCorpus`), without libFuzzer, so every compiler and platform that runs the tests also runs these inputs and the checks the targets make on each. After changing what the library parses, `scripts/update_fuzz_corpus.sh` fuzzes for a while and reduces the corpus again.
 
 ### Interoperability
 
@@ -407,6 +459,30 @@ CI runs each target for a minute on every push.
 python3 -m venv .venv && .venv/bin/pip install pymodbus==3.17.0 pyserial==3.5
 .venv/bin/python scripts/test_interop_pymodbus.py build   # needs socat for the serial part
 ```
+
+### Latency
+
+`bench/bench_latency` measures how long a read of ten holding registers takes from request to response: over a local socket with `TcpMaster`/`TcpSlave` and `RtuMaster`/`RtuSlave`, in memory with the core alone, and, for comparison, a plain echo of the same number of bytes over the same socket. The difference between a Modbus row and the echo row is what the library adds to a request.
+
+```bash
+cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARKS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
+cmake --build build-bench -j$(nproc)
+./build-bench/bench_latency                        # --iterations N, --max-overhead-us N to fail above a limit
+```
+
+On a four-core Linux machine (medians, microseconds):
+
+| | Median | Over the echo |
+|---|---:|---:|
+| Socket echo | 21 | - |
+| Event-driven client, core server | 23 | 2 |
+| `TcpMaster` and `TcpSlave` | 27 | 6 |
+| `RtuMaster` and `RtuSlave` | 28 | 7 |
+| Core in memory, no socket | 0.05 | - |
+
+The blocking classes cost a little more than the event-driven client because `TcpTransport` makes two system calls for each piece of a frame it reads (wait, then read).
+
+CI runs it on every push, puts the table in the job summary, and fails if a blocking class adds more than 250 µs to the echo (which a polling wait anywhere in the request path would). It needs Linux.
 
 ### Testing with Virtual Serial Ports
 
@@ -491,11 +567,13 @@ mbpoll -m rtu -b 9600 -P even -a 1 -0 -r 0 -t 1 /dev/pts/3 0xFF00
 **"start reference out of range (0)"**: Use the `-0` flag for 0-based addressing.
 
 **"CRC error" or "Invalid CRC"**:
+
 - Check parity matches (`-P even` must match slave's parity)
 - Verify baud rate matches exactly
 - Ensure both sides use the same settings
 
 **"Connection timeout"**:
+
 - Verify socat is still running
 - Check slave is running on the other port
 - Ensure baud rate and slave ID match
@@ -528,7 +606,7 @@ mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
 To test with Modbus Poll or similar Windows software:
 
 1. **Build the library and examples** (see Building section)
-2. **Implement serial transport** (see `examples/serial_transport.hpp` for a POSIX reference)
+2. **Use `supermb::SerialTransport`** with the COM port's name (`COM3`); `testable_slave` does
 3. **Set up virtual ports** (use com0com on Windows or bridge WSL2 ports)
 4. **Run testable slave**: `./testable_slave <port> <baud> <slave_id>`
 5. **Connect Modbus Poll** to the serial port with matching settings:
@@ -552,6 +630,7 @@ bash scripts/test_master_comprehensive.sh
 ```
 
 **Automated scripts** (run from the repository root after building into `build/`; CI runs all of them):
+
 - RTU E2E: `bash scripts/test_with_mbpoll_comprehensive.sh`
 - TCP E2E: `bash scripts/test_with_mbpoll_tcp.sh` (uses testable_tcp_slave)
 - Master tests: `bash scripts/test_master_comprehensive.sh`
@@ -605,7 +684,7 @@ sudo usermod -a -G dialout $USER
 
 ## Code Coverage
 
-The project maintains comprehensive test coverage (library `src/` typically 90%+ line coverage). Coverage reports are generated automatically in CI and can be generated locally:
+CI measures line coverage of the test suite and reports it to Codecov. To generate the report locally (needs `lcov`):
 
 ```bash
 mkdir -p build-cov && cd build-cov
@@ -616,7 +695,7 @@ make coverage-super_modbus_tests
 # Summary: lcov --list build-cov/filtered-super_modbus_tests.info
 ```
 
-When building with GCC, coverage uses GCC's `gcov` so `.gcda` data is read correctly. With Clang, the project uses the `gcov-llvm-wrapper.sh` script.
+The target works with GCC (using `gcov`) and Clang (using `llvm-cov`), and with lcov 1.x and 2.x. The report leaves out system headers and GoogleTest.
 
 ## Upgrading from 0.1
 
@@ -649,6 +728,7 @@ The repository includes git hooks to automatically check code formatting before 
 ```
 
 This will install:
+
 - **pre-commit hook**: Checks formatting before each commit
 - **pre-push hook**: Checks formatting before each push
 
@@ -659,10 +739,20 @@ git diff --cached --name-only --diff-filter=ACM | grep -E '\.(cpp|hpp|h)$' | xar
 ```
 
 To bypass hooks (not recommended):
+
 ```bash
 git commit --no-verify
 git push --no-verify
 ```
+
+## Releasing
+
+Changes are recorded in [CHANGELOG.md](CHANGELOG.md). To release the version that `CMakeLists.txt` names:
+
+1. Move the "Unreleased" entries of `CHANGELOG.md` under a `## [x.y.z] - date` heading. `scripts/check_version.sh` checks that the two files agree, and CI runs it.
+2. Tag the commit and push the tag: `git tag vx.y.z && git push origin vx.y.z`.
+
+The tag starts `.github/workflows/release.yml`, which checks the tag against both files, builds and tests, creates the GitHub release with that changelog section as its notes, and publishes the API documentation to GitHub Pages. Publishing needs Pages to be enabled once, with "GitHub Actions" as the source (Settings > Pages). `scripts/build_docs.sh` generates the same documentation locally into `docs/html`.
 
 ## License
 

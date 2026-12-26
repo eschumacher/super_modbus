@@ -14,9 +14,9 @@
  *   ./test_master_comprehensive /dev/pts/2 /dev/pts/3 9600 1
  */
 
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -24,7 +24,6 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
-#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,7 +41,7 @@ void signal_handler([[maybe_unused]] int signal) {
 }
 
 void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Slave failed to open port: " << port << "\n";
     return;
@@ -67,8 +66,7 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
 
   // Poll loop
   while (g_running) {
-    slave.Poll(transport);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    slave.Poll(transport, 100);  // waits in the transport: served the moment a request arrives
   }
 
   g_slave_running = false;
@@ -122,7 +120,7 @@ int main(int argc, const char *argv[]) {
   }
 
   // Create master transport
-  SerialTransport master_transport(master_port, baud_rate);
+  SerialTransport master_transport(master_port, static_cast<uint32_t>(baud_rate));
   if (!master_transport.IsOpen()) {
     std::cerr << "Error: Master failed to open port: " << master_port << "\n";
     g_running = false;
@@ -195,7 +193,7 @@ int main(int argc, const char *argv[]) {
 
   // FC 6: Write Single Register
   run_test("FC 6: Write Single Register (address 0 = 1234)",
-           [&]() { return master.WriteSingleRegister(slave_id, 0, 1234); });
+           [&]() { return master.WriteSingleRegister(slave_id, 0, 1234).ok(); });
 
   run_test("FC 3: Read back register 0 (should be 1234)", [&]() {
     auto regs = master.ReadHoldingRegisters(slave_id, 0, 1);
@@ -204,7 +202,7 @@ int main(int argc, const char *argv[]) {
 
   // FC 6: Write another register
   run_test("FC 6: Write Single Register (address 1 = 5678)",
-           [&]() { return master.WriteSingleRegister(slave_id, 1, 5678); });
+           [&]() { return master.WriteSingleRegister(slave_id, 1, 5678).ok(); });
 
   run_test("FC 3: Read back register 1 (should be 5678)", [&]() {
     auto regs = master.ReadHoldingRegisters(slave_id, 1, 1);
@@ -214,7 +212,7 @@ int main(int argc, const char *argv[]) {
   // FC 16: Write Multiple Registers
   run_test("FC 16: Write Multiple Registers (addresses 2-4 = 100, 200, 300)", [&]() {
     std::vector<uint16_t> values{100, 200, 300};
-    return master.WriteMultipleRegisters(slave_id, 2, values);
+    return master.WriteMultipleRegisters(slave_id, 2, values).ok();
   });
 
   run_test("FC 3: Read back registers 2-4 (should be 100, 200, 300)", [&]() {
@@ -224,7 +222,8 @@ int main(int argc, const char *argv[]) {
   });
 
   // FC 5: Write Single Coil
-  run_test("FC 5: Write Single Coil (address 0 = ON)", [&]() { return master.WriteSingleCoil(slave_id, 0, true); });
+  run_test("FC 5: Write Single Coil (address 0 = ON)",
+           [&]() { return master.WriteSingleCoil(slave_id, 0, true).ok(); });
 
   run_test("FC 1: Read back coil 0 (should be ON)", [&]() {
     auto coils = master.ReadCoils(slave_id, 0, 1);
@@ -232,7 +231,8 @@ int main(int argc, const char *argv[]) {
   });
 
   // FC 5: Write Single Coil OFF
-  run_test("FC 5: Write Single Coil (address 0 = OFF)", [&]() { return master.WriteSingleCoil(slave_id, 0, false); });
+  run_test("FC 5: Write Single Coil (address 0 = OFF)",
+           [&]() { return master.WriteSingleCoil(slave_id, 0, false).ok(); });
 
   run_test("FC 1: Read back coil 0 (should be OFF)", [&]() {
     auto coils = master.ReadCoils(slave_id, 0, 1);
@@ -242,7 +242,7 @@ int main(int argc, const char *argv[]) {
   // FC 15: Write Multiple Coils
   run_test("FC 15: Write Multiple Coils (addresses 1-3 = ON, OFF, ON)", [&]() {
     std::array<bool, 3> values{true, false, true};
-    return master.WriteMultipleCoils(slave_id, 1, std::span<const bool>(values));
+    return master.WriteMultipleCoils(slave_id, 1, supermb::core::Span<const bool>(values)).ok();
   });
 
   run_test("FC 1: Read back coils 1-3", [&]() {
@@ -289,7 +289,7 @@ int main(int argc, const char *argv[]) {
     // First set initial value
     if (!master.WriteSingleRegister(slave_id, 5, 0x1234)) return false;
     // Then mask write
-    return master.MaskWriteRegister(slave_id, 5, 0xFF00, 0x0056);
+    return master.MaskWriteRegister(slave_id, 5, 0xFF00, 0x0056).ok();
   });
 
   run_test("FC 3: Read back register 5 (verify mask write)", [&]() {
@@ -331,7 +331,7 @@ int main(int argc, const char *argv[]) {
     std::vector<uint16_t> record_data{static_cast<uint16_t>(0xABCD), static_cast<uint16_t>(0x1234),
                                       static_cast<uint16_t>(0x5678)};
     file_records.push_back({1, 0, record_data});
-    return master.WriteFileRecord(slave_id, file_records);
+    return master.WriteFileRecord(slave_id, file_records).ok();
   });
 
   // FC 20: Read File Record
@@ -358,7 +358,7 @@ int main(int argc, const char *argv[]) {
 
   // Test writing to invalid address
   run_test("FC 6: Write to invalid address (should fail gracefully)", [&]() {
-    bool result = master.WriteSingleRegister(slave_id, 1000, 1234);
+    bool result = master.WriteSingleRegister(slave_id, 1000, 1234).ok();
     // Should return false (invalid address)
     return !result;
   });
@@ -375,7 +375,7 @@ int main(int argc, const char *argv[]) {
     for (int i = 0; i < 10; ++i) {
       values.push_back(static_cast<uint16_t>(i * 100));
     }
-    return master.WriteMultipleRegisters(slave_id, 30, values);
+    return master.WriteMultipleRegisters(slave_id, 30, values).ok();
   });
 
   run_test("FC 3: Read back 10 registers (verify large write)", [&]() {
@@ -396,7 +396,7 @@ int main(int argc, const char *argv[]) {
   // Test writing multiple coils (larger set)
   run_test("FC 15: Write Multiple Coils (8 coils)", [&]() {
     std::array<bool, 8> values{true, false, true, false, true, true, false, true};
-    return master.WriteMultipleCoils(slave_id, 10, std::span<const bool>(values));
+    return master.WriteMultipleCoils(slave_id, 10, supermb::core::Span<const bool>(values)).ok();
   });
 
   run_test("FC 1: Read back 8 coils (verify large write)", [&]() {

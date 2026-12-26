@@ -1,6 +1,8 @@
 #include <cstdint>
+#include <functional>
 #include <gtest/gtest.h>
 #include <vector>
+#include "../support/padded.hpp"
 #include "super_modbus/core/core.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -11,120 +13,7 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr ByteOrder kBig = ByteOrder::BigEndian;
 
-template <typename Framing>
-Bytes Frame(uint8_t unit_id, uint16_t transaction_id, const Bytes &pdu) {
-  Bytes out(Framing::kMaxAduSize);
-  out.resize(Framing::Encode(Adu(unit_id, transaction_id, pdu), out));
-  return out;
-}
-
-template <typename Framing>
-class CoreClient : public ::testing::Test {
- protected:
-  void Begin(uint32_t now_ms, uint32_t timeout_ms, uint16_t transaction_id = 7) {
-    const Bytes pdu{0x03, 0x00, 0x00, 0x00, 0x01};
-    ASSERT_GT(client.Begin(Adu(1, transaction_id, pdu), tx, now_ms, timeout_ms), 0U);
-  }
-  Status Receive(const Bytes &bytes, uint32_t now_ms) {
-    ByteView in(bytes);
-    return client.Poll(in, now_ms);
-  }
-  static Bytes Reply(uint8_t unit_id, const Bytes &pdu) { return Frame<Framing>(unit_id, 7, pdu); }
-
-  ClientSession<Framing> client;
-  uint8_t tx[Framing::kMaxAduSize]{};
-};
-
-using Framings = ::testing::Types<RtuFraming, AsciiFraming, MbapFraming>;
-TYPED_TEST_SUITE(CoreClient, Framings);
-
 }  // namespace
-
-TYPED_TEST(CoreClient, CompletesByteByByte) {
-  this->Begin(0, 100);
-  const Bytes frame = this->Reply(1, {0x03, 0x02, 0x12, 0x34});
-  for (size_t i = 0; i + 1 < frame.size(); ++i) {
-    ASSERT_EQ(this->Receive({frame[i]}, 1), Status::kPending);
-  }
-  ASSERT_EQ(this->Receive({frame.back()}, 1), Status::kOk);
-  RegisterView registers;
-  ASSERT_EQ(ParseRegisters(this->client.Response(), 1, kBig, registers), Status::kOk);
-  EXPECT_EQ(registers[0], 0x1234);
-}
-
-TYPED_TEST(CoreClient, ReportsExceptions) {
-  // 5 (acknowledge) is an exception like any other: the device has not completed the request
-  for (uint8_t code : {1, 2, 3, 4, 5, 6, 10, 11}) {
-    this->Begin(0, 100);
-    EXPECT_EQ(this->Receive(this->Reply(1, {0x83, code}), 1), Status::kException);
-    EXPECT_EQ(static_cast<uint8_t>(this->client.Exception()), code);
-  }
-}
-
-TYPED_TEST(CoreClient, TimesOutAcrossClockWraparound) {
-  this->Begin(0xFFFFFFF0U, 100);
-  EXPECT_EQ(this->Receive({}, 0xFFFFFFFFU), Status::kPending);
-  EXPECT_EQ(this->Receive({}, 83), Status::kPending);
-  EXPECT_EQ(this->Receive({}, 84), Status::kTimeout);
-}
-
-TYPED_TEST(CoreClient, ZeroTimeoutWaitsForever) {
-  this->Begin(0, 0);
-  EXPECT_EQ(this->Receive({}, 0xFFFFFFFFU), Status::kPending);
-}
-
-TYPED_TEST(CoreClient, IgnoresRepliesToOtherRequests) {
-  this->Begin(0, 100);
-  EXPECT_EQ(this->Receive(this->Reply(2, {0x03, 0x02, 0xBA, 0xD0}), 1), Status::kPending);
-  EXPECT_EQ(this->Receive(this->Reply(1, {0x04, 0x02, 0xBA, 0xD0}), 1), Status::kPending);
-  EXPECT_EQ(this->Receive(this->Reply(1, {0x03, 0x02, 0x12, 0x34}), 1), Status::kOk);
-}
-
-TYPED_TEST(CoreClient, RejectsRequestsThatCannotBeEncoded) {
-  EXPECT_EQ(this->client.Begin(Adu(1, 1, ByteView()), this->tx, 0, 100), 0U);
-  EXPECT_EQ(this->client.GetStatus(), Status::kInvalidArgument);
-}
-
-TEST(CoreMbapClient, IgnoresLateReplyToAnEarlierTransaction) {
-  ClientSession<MbapFraming> client;
-  uint8_t tx[MbapFraming::kMaxAduSize];
-  const Bytes request{0x03, 0x00, 0x00, 0x00, 0x01};
-  client.Begin(Adu(1, 1, request), tx, 0, 10);
-  ByteView none;
-  ASSERT_EQ(client.Poll(none, 10), Status::kTimeout);
-
-  client.Begin(Adu(1, 2, request), tx, 10, 10);
-  const Bytes late = Frame<MbapFraming>(1, 1, {0x03, 0x02, 0xBA, 0xD0});
-  const Bytes current = Frame<MbapFraming>(1, 2, {0x03, 0x02, 0x12, 0x34});
-  ByteView in(late);
-  EXPECT_EQ(client.Poll(in, 11), Status::kPending);
-  in = ByteView(current);
-  EXPECT_EQ(client.Poll(in, 11), Status::kOk);
-  EXPECT_EQ(client.Response()[2], 0x12);
-}
-
-TEST(CoreMbapClient, ReportsBrokenStream) {
-  ClientSession<MbapFraming> client;
-  uint8_t tx[MbapFraming::kMaxAduSize];
-  client.Begin(Adu(1, 1, Bytes{0x07}), tx, 0, 10);
-  const Bytes junk(20, 0x55);
-  ByteView in(junk);
-  EXPECT_EQ(client.Poll(in, 1), Status::kFramingError);
-}
-
-TEST(CoreClientBroadcast, CompletesAtOnceOnSerialLinesOnly) {
-  const Bytes write{0x06, 0x00, 0x01, 0x00, 0x03};
-  uint8_t tx[AsciiFraming::kMaxAduSize];
-  ClientSession<RtuFraming> rtu;
-  rtu.Begin(Adu(0, 0, write), tx, 0, 10);
-  EXPECT_EQ(rtu.GetStatus(), Status::kOk);
-  EXPECT_TRUE(rtu.Response().empty());
-
-  // Unit 0 over TCP addresses the device at the other end of the connection, and it answers
-  ClientSession<MbapFraming> tcp;
-  tcp.Begin(Adu(0, 1, write), tx, 0, 10);
-  EXPECT_EQ(tcp.GetStatus(), Status::kPending);
-}
 
 TEST(CoreBuilders, EnforceProtocolLimits) {
   uint8_t out[kMaxPduSize];
@@ -155,4 +44,156 @@ TEST(CoreParsers, RejectInconsistentResponses) {
   EXPECT_EQ(ParseFifo(Bytes{0x18, 0, 6, 0, 1, 0, 1, 0, 2}, kBig, registers), Status::kMalformedResponse);
   EXPECT_EQ(ParseWriteEcho(Bytes{0x06, 0, 1, 0, 3}, Bytes{0x06, 0, 1, 0, 3}), Status::kOk);
   EXPECT_EQ(ParseWriteEcho(Bytes{0x06, 0, 1, 0, 4}, Bytes{0x06, 0, 1, 0, 3}), Status::kMalformedResponse);
+}
+
+TEST(CoreBuilders, ABufferOneByteShortGivesNoRequest) {
+  const uint16_t values[3] = {1, 2, 3};
+  const bool bits[9] = {true, false, true};
+  const FileRecordRef records[2] = {{4, 1, 2}, {3, 9, 2}};
+  const uint8_t data[2] = {0xA5, 0x37};
+  struct Builder {
+    const char *name;
+    std::function<size_t(ByteSpan)> build;
+    size_t size;
+  };
+  const std::vector<Builder> builders = {
+      {"no arguments", [](ByteSpan out) { return BuildSimpleRequest(FunctionCode::kReadExceptionStatus, out); }, 1},
+      {"read", [](ByteSpan out) { return BuildReadRequest(FunctionCode::kReadHR, 0, 1, kBig, out); }, 5},
+      {"write single register", [](ByteSpan out) { return BuildWriteSingleRegister(1, 2, kBig, out); }, 5},
+      {"write single coil", [](ByteSpan out) { return BuildWriteSingleCoil(1, true, kBig, out); }, 5},
+      {"write registers", [&](ByteSpan out) { return BuildWriteMultipleRegisters(0, values, kBig, out); }, 12},
+      {"write coils", [&](ByteSpan out) { return BuildWriteMultipleCoils(0, bits, kBig, out); }, 8},
+      {"mask write", [](ByteSpan out) { return BuildMaskWriteRegister(0, 1, 2, kBig, out); }, 7},
+      {"read/write", [&](ByteSpan out) { return BuildReadWriteRegisters(0, 1, 0, values, kBig, out); }, 16},
+      {"read fifo", [](ByteSpan out) { return BuildReadFifo(0, kBig, out); }, 3},
+      {"diagnostics", [&](ByteSpan out) { return BuildDiagnostics(0, data, kBig, out); }, 5},
+      {"read file records", [&](ByteSpan out) { return BuildReadFileRecords(records, kBig, out); }, 16},
+      {"write file record", [&](ByteSpan out) { return AppendWriteFileRecord(4, 1, values, kBig, out, 0); }, 15},
+      {"read device identification", [](ByteSpan out) { return BuildReadDeviceId(DeviceIdCode::kBasic, 0, out); }, 4},
+  };
+  for (const Builder &builder : builders) {
+    uint8_t out[kMaxPduSize];
+    EXPECT_EQ(builder.build(ByteSpan(out, builder.size)), builder.size) << builder.name;
+    EXPECT_EQ(builder.build(ByteSpan(out, builder.size - 1)), 0U) << builder.name;
+    EXPECT_EQ(builder.build(ByteSpan()), 0U) << builder.name;
+  }
+}
+
+TEST(CoreBuilders, DiagnosticsAndFileRequestsKeepToThePduSize) {
+  uint8_t out[kMaxPduSize + 10];
+  const std::vector<uint8_t> data(251);
+  EXPECT_EQ(BuildDiagnostics(1, ByteView(data.data(), 250), kBig, out), 253U);
+  EXPECT_EQ(BuildDiagnostics(1, ByteView(data.data(), 251), kBig, out), 0U);
+
+  // A file read: at most 35 references, each of at most 125 registers, and the response has to fit as well
+  std::vector<FileRecordRef> records(36, FileRecordRef{4, 1, 1});
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(), kBig, out), 0U);
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(records.data(), 35), kBig, out), 247U);
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(records.data(), 36), kBig, out), 0U);
+  records[0].length = 121;  // answered with 2 + 242 bytes of the 245 a response may carry
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(records.data(), 1), kBig, out), 9U);
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(records.data(), 2), kBig, out), 0U);  // 248 bytes
+  records[0].length = 126;
+  EXPECT_EQ(BuildReadFileRecords(Span<const FileRecordRef>(records.data(), 1), kBig, out), 0U);
+
+  // A file write: records are appended until 251 bytes are used
+  const std::vector<uint16_t> values(123, 0x1234);
+  EXPECT_EQ(AppendWriteFileRecord(4, 1, Span<const uint16_t>(values.data(), 122), kBig, out, 0), 253U);
+  EXPECT_EQ(AppendWriteFileRecord(4, 1, Span<const uint16_t>(values.data(), 123), kBig, out, 0), 0U);
+  size_t size = AppendWriteFileRecord(4, 1, Span<const uint16_t>(values.data(), 100), kBig, out, 0);
+  ASSERT_EQ(size, 209U);
+  size = AppendWriteFileRecord(4, 2, Span<const uint16_t>(values.data(), 18), kBig, out, size);
+  ASSERT_EQ(size, 252U);
+  EXPECT_EQ(out[1], 250);  // the byte count covers both records
+  EXPECT_EQ(AppendWriteFileRecord(4, 3, Span<const uint16_t>(), kBig, out, size), 0U);
+}
+
+TEST(CoreParsers, AWriteResponseRepeatsAsMuchOfTheRequestAsItsFunctionCodeSays) {
+  // Writes of several values repeat address and quantity, the first five bytes
+  const Bytes write{0x10, 0, 1, 0, 2, 4, 0, 10, 0, 20};
+  EXPECT_EQ(ParseWriteEcho(Bytes{0x10, 0, 1, 0, 2}, write), Status::kOk);
+  EXPECT_EQ(ParseWriteEcho(write, write), Status::kMalformedResponse);
+  EXPECT_EQ(ParseWriteEcho(Bytes{0x10, 0, 1, 0}, write), Status::kMalformedResponse);
+  EXPECT_EQ(ParseWriteEcho(Bytes{0x10, 0, 1, 0, 2}, Bytes{0x10, 0, 1, 0}), Status::kMalformedResponse);
+  // Mask Write and Write File Record repeat all of it
+  const Bytes mask{0x16, 0, 4, 0, 0xF2, 0, 0x25};
+  EXPECT_EQ(ParseWriteEcho(mask, mask), Status::kOk);
+  EXPECT_EQ(ParseWriteEcho(Bytes{0x16, 0, 4, 0, 0xF2}, mask), Status::kMalformedResponse);
+  EXPECT_EQ(ParseWriteEcho(Bytes{0x16, 0, 4, 0, 0xF2, 0, 0x26}, mask), Status::kMalformedResponse);
+  const Bytes file{0x15, 0x09, 0x06, 0, 4, 0, 7, 0, 1, 0x06, 0xAF};
+  EXPECT_EQ(ParseWriteEcho(file, file), Status::kOk);
+  EXPECT_EQ(ParseWriteEcho(Bytes(file.begin(), file.end() - 1), file), Status::kMalformedResponse);
+}
+
+TEST(CoreParsers, AFifoResponseHasToAddUp) {
+  const auto fifo = [](uint16_t byte_count, uint16_t count, size_t registers) {
+    return supermb::test::Padded({0x18, static_cast<uint8_t>(byte_count >> 8), static_cast<uint8_t>(byte_count & 0xFF),
+                                  static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count & 0xFF)},
+                                 5 + 2 * registers, 0x11);
+  };
+  RegisterView registers;
+  const Bytes full = fifo(64, 31, 31);  // the most a queue may hold. The registers are read where they lie.
+  ASSERT_EQ(ParseFifo(full, kBig, registers), Status::kOk);
+  EXPECT_EQ(registers.size(), 31U);
+  EXPECT_EQ(registers[30], 0x1111);
+  const Bytes empty = fifo(2, 0, 0);
+  ASSERT_EQ(ParseFifo(empty, kBig, registers), Status::kOk);
+  EXPECT_EQ(registers.size(), 0U);
+  EXPECT_EQ(ParseFifo(fifo(66, 32, 32), kBig, registers), Status::kMalformedResponse) << "32 registers";
+  EXPECT_EQ(ParseFifo(fifo(6, 3, 2), kBig, registers), Status::kMalformedResponse) << "byte count against count";
+  EXPECT_EQ(ParseFifo(fifo(6, 2, 3), kBig, registers), Status::kMalformedResponse) << "longer than its byte count";
+  EXPECT_EQ(ParseFifo(fifo(6, 2, 1), kBig, registers), Status::kMalformedResponse) << "shorter than its byte count";
+  EXPECT_EQ(ParseFifo(Bytes{0x18, 0, 2, 0}, kBig, registers), Status::kMalformedResponse);
+}
+
+TEST(CoreParsers, ADeviceIdentificationHeaderIsCheckedFieldByField) {
+  const Bytes good{0x2B, 0x0E, 0x01, 0x81, 0x00, 0x00, 0x01, 0x00, 0x02, 'a', 'b'};
+  DeviceId id;
+  ASSERT_EQ(ParseDeviceId(good, id), Status::kOk);
+  EXPECT_EQ(id.object_count, 1);
+  const auto with = [&](size_t index, uint8_t value) {
+    Bytes pdu = good;
+    pdu[index] = value;
+    return pdu;
+  };
+  EXPECT_EQ(ParseDeviceId(with(0, 0x2C), id), Status::kMalformedResponse) << "function code";
+  EXPECT_EQ(ParseDeviceId(with(1, 0x0D), id), Status::kMalformedResponse) << "MEI type";
+  EXPECT_EQ(ParseDeviceId(with(2, 0x00), id), Status::kMalformedResponse) << "read code 0";
+  EXPECT_EQ(ParseDeviceId(with(2, 0x05), id), Status::kMalformedResponse) << "read code 5";
+  EXPECT_EQ(ParseDeviceId(with(4, 0x01), id), Status::kMalformedResponse) << "more follows is 00 or FF";
+  EXPECT_EQ(ParseDeviceId(with(4, 0xFF), id), Status::kOk);
+  EXPECT_EQ(ParseDeviceId(with(6, 0x02), id), Status::kMalformedResponse) << "two objects announced, one there";
+  EXPECT_EQ(ParseDeviceId(with(8, 0x03), id), Status::kMalformedResponse) << "object longer than the response";
+  EXPECT_EQ(ParseDeviceId(Bytes(good.begin(), good.begin() + 6), id), Status::kMalformedResponse) << "header cut short";
+
+  // Next() stops at an object that is not all there, also in a list that nobody checked
+  const Bytes cut{0x00, 0x05, 'a'};
+  DeviceId unchecked;
+  unchecked.objects = ByteView(cut.data(), cut.size());
+  uint8_t object_id = 0xEE;
+  ByteView value;
+  EXPECT_FALSE(unchecked.Next(object_id, value));
+  unchecked.objects = ByteView(cut.data(), 1);
+  EXPECT_FALSE(unchecked.Next(object_id, value));
+  EXPECT_EQ(object_id, 0xEE);
+}
+
+TEST(CorePdu, AFifoResponseSaysHowLongItIsInItsFirstThreeBytes) {
+  const Bytes response{0x18, 0x00, 0x06, 0x00, 0x02, 0x01, 0xB8, 0x12, 0x84};
+  PduLength length = DeterminePduLength(Direction::kResponse, ByteView(), kBig);
+  EXPECT_EQ(length.kind, PduLength::kNeedMore);
+  EXPECT_EQ(length.size, 1U);
+  for (size_t size = 1; size < 3; ++size) {
+    length = DeterminePduLength(Direction::kResponse, ByteView(response.data(), size), kBig);
+    EXPECT_EQ(length.kind, PduLength::kNeedMore) << size;
+    EXPECT_EQ(length.size, 3U) << size;
+  }
+  for (size_t size = 3; size <= response.size(); ++size) {
+    length = DeterminePduLength(Direction::kResponse, ByteView(response.data(), size), kBig);
+    EXPECT_EQ(length.kind, PduLength::kKnown) << size;
+    EXPECT_EQ(length.size, response.size()) << size;
+  }
+  length = DeterminePduLength(Direction::kRequest, ByteView(response.data(), 1), kBig);
+  EXPECT_EQ(length.kind, PduLength::kKnown);
+  EXPECT_EQ(length.size, 3U);
 }

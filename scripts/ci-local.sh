@@ -152,7 +152,7 @@ if [ "$RUN_CLANG_TIDY" = true ]; then
   TIDY_INCLUDE="-I../include/super_modbus"
   TIDY_FAIL=0
   for f in $(find ../src ../include ../test -type f \( -name "*.cpp" -o -name "*.hpp" \) 2>/dev/null); do
-    if ! clang-tidy "$f" -p . -- -std=c++20 $TIDY_INCLUDE 2>/dev/null; then
+    if ! clang-tidy "$f" -p . -- -std=c++17 $TIDY_INCLUDE 2>/dev/null; then
       TIDY_FAIL=1
     fi
   done

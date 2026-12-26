@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include "../core/checksum.hpp"
+#include "../core/span.hpp"
 
 namespace supermb {
 
@@ -15,7 +15,7 @@ namespace supermb {
  * @param data Data to calculate LRC for (slave_id, function_code, data)
  * @return 8-bit LRC value
  */
-[[nodiscard]] inline uint8_t CalculateLrc8(std::span<const uint8_t> data) {
+[[nodiscard]] inline uint8_t CalculateLrc8(core::Span<const uint8_t> data) {
   return core::Lrc8(data);
 }
 
@@ -27,7 +27,7 @@ namespace supermb {
  * @param pdu PDU including LRC as last byte
  * @return true if LRC is valid, false otherwise
  */
-[[nodiscard]] inline bool VerifyLrc8(std::span<const uint8_t> pdu) {
+[[nodiscard]] inline bool VerifyLrc8(core::Span<const uint8_t> pdu) {
   if (pdu.empty()) {
     return false;
   }

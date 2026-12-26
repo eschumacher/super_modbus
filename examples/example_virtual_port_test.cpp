@@ -18,12 +18,10 @@
  *   ./example_virtual_port_test slave /dev/pts/2 9600 1
  */
 
-#include "serial_transport.hpp"
 #include "super_modbus/rtu/rtu_master.hpp"
 #include "super_modbus/rtu/rtu_slave.hpp"
+#include "super_modbus/transport/serial_transport.hpp"
 #include <iostream>
-#include <thread>
-#include <chrono>
 #include <csignal>
 #include <cstdlib>
 
@@ -46,7 +44,7 @@ void RunMaster(const std::string &port, int baud_rate, uint8_t slave_id) {
   std::cout << "\n";
 
   // Create serial transport
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Failed to open serial port: " << port << "\n";
     std::cerr << "Make sure:\n";
@@ -81,7 +79,7 @@ void RunMaster(const std::string &port, int baud_rate, uint8_t slave_id) {
 
   // Write single register
   std::cout << "2. Writing register 0 = 1234...\n";
-  bool write_ok = master.WriteSingleRegister(slave_id, 0, 1234);
+  bool write_ok = master.WriteSingleRegister(slave_id, 0, 1234).ok();
   if (write_ok) {
     std::cout << "   Success!\n";
   } else {
@@ -110,7 +108,7 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   std::cout << "\n";
 
   // Create serial transport
-  SerialTransport transport(port, baud_rate);
+  SerialTransport transport(port, static_cast<uint32_t>(baud_rate));
   if (!transport.IsOpen()) {
     std::cerr << "Error: Failed to open serial port: " << port << "\n";
     std::cerr << "Make sure:\n";
@@ -148,13 +146,13 @@ void RunSlave(const std::string &port, int baud_rate, uint8_t slave_id) {
   // Poll loop
   uint32_t request_count = 0;
   while (g_running) {
-    if (slave.Poll(transport)) {
+    // Waits in the transport for up to 100 ms, so a request is served the moment it arrives
+    if (slave.Poll(transport, 100)) {
       ++request_count;
       if (request_count % 10 == 0) {
         std::cout << "Processed " << request_count << " requests\n";
       }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
   std::cout << "\nShutting down...\n";

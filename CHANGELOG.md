@@ -1,0 +1,161 @@
+# Changelog
+
+Notable changes to this project. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
+change the API; the "Changed" and "Removed" sections say how.
+
+## [0.3.0] - not yet released
+
+### Added
+
+- **`super-modbus-transports`**: an optional library with `TcpTransport`, `TcpListener`, `UdpTransport` (client and
+  server) and `SerialTransport` for Linux, macOS and Windows, installed with the rest
+  (`super-modbus::super-modbus-transports`). They wait in the operating system, never sleep, set `TCP_NODELAY`, and
+  give out their socket for your own event loop. `-DSUPER_MODBUS_TRANSPORTS=OFF` leaves it out. The serial port for
+  Windows is compiled in CI but, for want of a port there, not run.
+- `cmake/toolchains/mingw-w64-x86_64.cmake`, and a CI job that cross-compiles the library, the transports and the
+  examples for Windows with MinGW-w64
+- `fuzz/corpus`: for each fuzz target, a small set of inputs that reaches everything the fuzzers have reached.
+  Fuzzing starts from it, the tests replay it with any compiler (`ctest -R FuzzCorpus`, `fuzz/replay_main.cpp`),
+  and `scripts/update_fuzz_corpus.sh` renews it.
+- `cmake/toolchains/s390x-linux-gnu.cmake`, and a CI job that runs the tests on this big-endian target under QEMU
+- Tests for the branches of the core that none reached (94.7% to 98.9%), and a CI check that fails below 97%
+- **Read Device Identification** (function code 43, MEI type 14), in the core and in the blocking classes:
+  `core::Request::ReadDeviceIdentification()` and `Reply::DeviceId()`, `DataModel::ReadDeviceIdObject()`,
+  `master.ReadDeviceIdentification()` (which follows "more follows" until it has everything),
+  `master.ReadDeviceIdentificationObject()` and `slave.SetDeviceIdentification()`. The server does categories,
+  responses that continue in the next one and requests for single objects itself; a model only hands out its
+  objects. RTU receivers find the end of these frames from their content, like for every other known function code.
+- `examples/example_gateway.cpp`: a Modbus TCP to RTU gateway in one thread, on the event-driven client
+- `SerialTransport::Handle()`, and `Buffered()` on all three transports, for use in an event loop
+- **Event-driven client** in the core (`core::Client`, `core::Request`, `core::Reply`): start a request, hand over
+  the bytes that arrive and the time, and hear how it ended through a callback or by polling. It never sleeps or
+  waits, reports a response with the byte that completes it, and tells you when the next timeout is due. Over TCP
+  and UDP several requests can be outstanding at once and are matched by transaction id.
+- `Status::kBusy`
+- `examples/example_event_loop.cpp`, and the fuzz target `fuzz_event_client`
+- `bench/bench_latency`: measures request-to-response latency against a plain socket echo (`-DBUILD_BENCHMARKS=ON`)
+- This changelog, and release and documentation workflows that run when a version tag is pushed
+- `slave.Poll(transport, wait_ms)`: wait up to `wait_ms` for a request, so a thread that serves requests needs no
+  sleep
+- `PollingTransport`, for platforms that have nothing to wait on
+- `Result<T>` (`common/result.hpp`)
+- Thread-safety of masters and slaves is documented
+
+### Changed
+
+- **Breaking: transports wait, the library no longer sleeps.** `ByteTransport` is now
+  `int Read(core::ByteSpan buffer, uint32_t timeout_ms)`, `int Write(core::ByteView data)` and an optional
+  `Flush()`. `Read()` waits up to `timeout_ms` for the first byte (0 = do not wait, `kWaitForever` = no limit) and
+  returns a negative number when the other side has closed the connection. `HasData()` and `AvailableBytes()` are
+  gone, as are `ByteReader`, `ByteWriter` and their headers: include `transport/byte_transport.hpp`. The blocking
+  classes used to ask the transport again every millisecond; now a reply is processed the moment the transport
+  returns it. Measured with `bench/bench_latency`, a Modbus TCP request over a local socket went from about
+  1,100 µs to about 27 µs (a plain socket echo takes about 21 µs).
+- **Breaking: C++17 instead of C++20** for the blocking classes. Their interfaces take `core::Span<T>`,
+  `core::ByteView` and `core::ByteSpan` where they took `std::span`; containers and arrays still convert
+  implicitly, but `std::span` arguments do not.
+- **Breaking: master calls return a `Result`.** `Result<T>` holds the value or the reason there is none:
+  `if (result)`, `*result`, `result.status()`, `result.exception()`. Reads return `Result<std::vector<...>>` where
+  they returned `std::optional`, writes return `Result<void>` where they returned `bool` (so `bool ok = master.Write...`
+  needs `.ok()`). `GetLastStatus()` and `GetLastException()` are gone: a failure is reported by the call that failed.
+- **Breaking: one request type for every protocol.** `master.Execute(core::Request)` sends any request, typed
+  (`core::Request::ReadHoldingRegisters(...)`) or built from bytes (`core::Request::Pdu(unit_id, pdu)`), and returns
+  the response PDU. It replaces `SendRequest()` and `ReceiveResponse()`. A device exception is a failed `Result`
+  with status `kException`, as for the typed calls, where `SendRequest()` returned a response object.
+- **Breaking: `RtuMaster`, `AsciiMaster`, `TcpMaster`, `RtuSlave`, `AsciiSlave` and `TcpSlave` are aliases** of
+  `BasicMaster<Framing>` and `BasicSlave<Framing>`, so every protocol has exactly the same interface.
+  `SetAcceptAnyUnitId()` is available on every slave.
+- **Breaking: `slave.ProcessPdu(request_pdu)`** returns the response PDU and replaces `Process(request)`.
+- **Breaking: `master.Diagnostics()`** returns the data field of the response, without the sub-function code in
+  front of it.
+- `TcpMaster` numbers its requests itself, starting at 1; a response to a request that timed out is recognized by
+  its transaction id and dropped, also when it arrives in the middle of a later exchange.
+- `MemoryTransport::GetWrittenData()` returns a `core::ByteView`. `HasData()` and `AvailableBytes()` remain on
+  `MemoryTransport` itself for tests.
+- **Breaking:** a request with function code 43 and MEI type 14 no longer reaches `DataModel::HandleCustom()`: the
+  server answers it from `ReadDeviceIdObject()`. Other MEI types still do.
+- The example slaves no longer sleep between requests.
+- CI: the spell check and the latency limit could not fail, because both steps piped their output into `tee`
+  and reported its result. Both now fail when they should.
+- The blocking examples use the transports of `super-modbus-transports` and build on macOS and Windows too.
+
+### Removed
+
+- **Breaking:** `RtuRequest`, `TcpRequest`, `ModbusRequest`, `RtuResponse`, `TcpResponse`, `ModbusResponse`,
+  `RtuFrame`, `TcpFrame` and `AsciiFrame`, with their headers. Requests are `core::Request`; frames are encoded and
+  decoded by `core::RtuFraming`, `core::AsciiFraming` and `core::MbapFraming`. With them go the request setters
+  that stopped the program with `assert` when called for the wrong function code.
+- **Breaking:** `core::ClientSession`. `core::Client` does everything it did, and is what the blocking masters are
+  built on.
+- **Breaking:** `TcpMaster::GetNextTransactionId()`, `ByteReader`, `ByteWriter`
+- The fuzz targets `fuzz_frames` and `fuzz_client`. `fuzz_blocking` fuzzes the blocking masters and slaves, and
+  `fuzz_parsers` the response parsers; `fuzz_event_client` already covered the client.
+
+### Fixed
+
+- A blocking master whose timeout ran out while it was still writing the request (a long frame on a slow serial
+  line, a busy machine) reported `kTimeout` without looking whether the response had arrived. It now takes what
+  is waiting in the transport, without waiting for more, before it says how the request ended. Found when a test
+  with a 5 ms timeout failed once under Valgrind.
+
+## [0.2.0] - 2026-12-25
+
+### Added
+
+- **Portable core** (`super_modbus/core/core.hpp`): one implementation of the protocol for RTU, ASCII and TCP/UDP.
+  Header-only C++11 with no heap, exceptions, RTTI, threads, clock or I/O: you pass in received bytes and the time,
+  and get back bytes to send. Servers expose their data through `core::DataModel`.
+- `GetLastStatus()` and `GetLastException()` on masters: why a call failed (timeout, exception, malformed response,
+  ...)
+- `SetTimeout()` / `GetTimeout()` and `SetRetries()` / `GetRetries()` on masters
+- `TcpSlave::SetAcceptAnyUnitId()`
+- `super_modbus/super_modbus.hpp` includes the whole library
+- `find_package(super-modbus)` support, with the targets `super-modbus::super-modbus-core` and
+  `super-modbus::super-modbus-lib`
+- Fuzz targets (`-DBUILD_FUZZERS=ON`), an interoperability script against pymodbus, and the options
+  `SUPER_MODBUS_WARNINGS_AS_ERRORS` and `BUILD_FUZZERS`
+- Examples: `example_core`, `example_bare_metal`, `example_tcp_server`
+
+### Changed
+
+- **Register values are `uint16_t`** instead of `int16_t`
+- **A successful response has `ExceptionCode::kNone`**, and `IsException()` says whether the device refused.
+  `kAcknowledge` (05) is only the Modbus exception of that name.
+- **A TCP slave answers unit id 0 and 255** like its own id. Broadcast exists on serial lines only.
+- **Wire formats now follow the specification** (V1.1b3) on every transport:
+  - 11 Get Comm Event Counter: two-byte status
+  - 12 Get Comm Event Log: byte count, two-byte status, one byte per event, newest first
+  - 17 Report Server ID and 23 Read/Write Multiple Registers: the response carries a byte count
+  - 20 Read File Record: reference type in requests; no file or record numbers in responses
+  - 24 Read FIFO Queue: the byte count includes the FIFO count
+- A quantity of 0, or one beyond the protocol limit, is answered with "illegal data value"
+- A write only succeeds if the response echoes the request
+- A timeout of 0 waits forever, on every transport
+- `ReadFileRecord()` returns `FileRecordMap`
+- Tests and examples are off by default when the project is used as a subproject, and tests build in every build
+  type
+- The test target is `super_modbus_tests` (the program is still `test/run_tests`)
+
+### Removed
+
+- `SetException()`, `ExceptionCode::kInvalidExceptionCode`, `MasterBase::kDefaultTimeoutMs`
+- `hello_world()`, `main.cpp` and the `super-modbus` executable
+- The `std::hash<std::pair>` specialisation
+
+### Fixed
+
+- RTU frames that the transport split or joined were dropped
+- Device exception 05 was reported as success
+- A short request aborted the process in `TcpSlave`
+- `AddHoldingRegisters()` never returned for a span ending at address 65535
+- `Diagnostics()`, `GetComEventLog()` and `ReadFileRecord()` accepted malformed responses
+- `testable_slave` never opened its serial port
+- The UDP example transport lost most of each datagram
+
+## 0.1.0
+
+The first version. Never tagged.
+
+[0.3.0]: https://github.com/eschumacher/super_modbus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.2.0

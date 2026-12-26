@@ -17,26 +17,6 @@ endforeach()
 
 add_executable(super_modbus_tests
     test_gtest.cpp
-    ascii/test_ascii_frame.cpp
-    ascii/test_ascii_integration.cpp
-    rtu/test_rtu_slave.cpp
-    rtu/test_rtu_master.cpp
-    rtu/test_new_function_codes.cpp
-    rtu/test_remaining_function_codes.cpp
-    rtu/test_error_handling.cpp
-    rtu/test_edge_cases.cpp
-    rtu/test_integration.cpp
-    rtu/test_master_integration.cpp
-    rtu/test_broadcast.cpp
-    rtu/test_fifo_queue.cpp
-    rtu/test_event_log.cpp
-    rtu/test_rtu_frame_edge_cases.cpp
-    rtu/test_rtu_request_edge_cases.cpp
-    tcp/test_tcp_frame.cpp
-    tcp/test_tcp_master.cpp
-    tcp/test_tcp_slave.cpp
-    tcp/test_tcp_frame_edge_cases.cpp
-    tcp/test_tcp_request_edge_cases.cpp
     common/test_byte_helpers.cpp
     common/test_common_utilities.cpp
     common/test_crc16.cpp
@@ -45,14 +25,20 @@ add_executable(super_modbus_tests
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_client.cpp
+    core/test_core_event_client.cpp
     transport/test_facade_io.cpp
     transport/test_memory_transport.cpp
+    transport/test_waiting.cpp
 )
 # The target cannot be called run_tests: Visual Studio generators have a built-in RUN_TESTS target, and names differing
 # only in case collide there. The program keeps its name.
 set_target_properties(super_modbus_tests PROPERTIES OUTPUT_NAME run_tests)
-target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)
 super_modbus_warnings(super_modbus_tests)
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # GoogleTest's TYPED_TEST_SUITE(name, types) leaves a variadic macro parameter empty, which C++17 does not allow
+    # and Clang reports under -Wpedantic
+    target_compile_options(super_modbus_tests PRIVATE -Wno-gnu-zero-variadic-macro-arguments)
+endif()
 
 # Fails to build if the core stops being usable on small targets: C++11, no exceptions, no RTTI, no warnings
 add_library(core_portability_check OBJECT core/portability_check.cpp)
@@ -69,8 +55,25 @@ target_link_libraries(super_modbus_tests PRIVATE
   ${PROJECT_NAME}-lib
 )
 
+# The transports for real sockets and serial ports, where there are any
+if (SUPER_MODBUS_HAS_TRANSPORTS)
+    find_package(Threads REQUIRED)
+    target_sources(super_modbus_tests PRIVATE transport/test_os_transports.cpp)
+    target_link_libraries(super_modbus_tests PRIVATE ${PROJECT_NAME}-transports Threads::Threads)
+endif()
+
 include(GoogleTest)
 gtest_discover_tests(super_modbus_tests)
+
+# The fuzz targets without libFuzzer, run over the corpus in fuzz/corpus: whatever compiler and platform runs the
+# tests also runs every input the fuzzers found interesting, and the checks the targets make on each
+foreach (fuzz_target fuzz_server fuzz_parsers fuzz_event_client fuzz_blocking)
+    add_executable(replay_${fuzz_target}
+        ${PROJECT_SOURCE_DIR}/fuzz/${fuzz_target}.cpp ${PROJECT_SOURCE_DIR}/fuzz/replay_main.cpp)
+    target_link_libraries(replay_${fuzz_target} PRIVATE ${PROJECT_NAME}-lib)
+    add_test(NAME FuzzCorpus.${fuzz_target}
+        COMMAND replay_${fuzz_target} ${PROJECT_SOURCE_DIR}/fuzz/corpus/${fuzz_target})
+endforeach()
 
 option(COVERAGE "Enable coverage reporting" OFF)
 if (COVERAGE)

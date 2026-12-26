@@ -1,0 +1,12 @@
+prefix=${pcfiledir}/@SUPER_MODBUS_PC_PREFIX@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+
+Name: super-modbus-transports
+Description: TCP, UDP and serial-port transports and a TCP server for super-modbus (Linux, macOS, BSD, Windows)
+URL: https://github.com/eschumacher/super_modbus
+Version: @PROJECT_VERSION@
+Requires: super-modbus = @PROJECT_VERSION@
+Libs: -L${libdir} -lsuper-modbus-transports
+Libs.private: @SUPER_MODBUS_PC_SYSTEM_LIBS@
+Cflags: -I${includedir}

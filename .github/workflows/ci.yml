@@ -127,7 +127,6 @@ jobs:
           # Fallback: manually specify include paths, exclude build directories
           cppcheck --enable=all --error-exitcode=1 \
             -I include/ \
-            -I include/super_modbus/ \
             --suppress=missingIncludeSystem \
             --suppress=missingInclude \
             --suppress=unusedFunction \
@@ -144,7 +143,7 @@ jobs:
             --inline-suppr \
             --std=c++17 \
             -i build/ \
-            src/ include/ test/ examples/ || {
+            src/ include/ test/ examples/ tools/ || {
             echo "cppcheck found issues"
             exit 1
           }
@@ -362,7 +361,7 @@ jobs:
         avr-g++ -mmcu=atmega328p $FLAGS -o core_avr.o
         # The bare-metal example is what a firmware project starts from, so it has to build for one
         arm-none-eabi-g++ -mcpu=cortex-m0 -mthumb -std=c++11 -Os -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
-          -Iinclude -c examples/example_bare_metal.cpp -o example_arm.o
+          -Iinclude -c examples/core/example_bare_metal.cpp -o example_arm.o
 
     - name: Consume with find_package
       run: |
@@ -378,6 +377,42 @@ jobs:
         cmake -S test/package -B build-subdirectory -DSUPER_MODBUS_SOURCE_DIR="$PWD"
         cmake --build build-subdirectory -j$(nproc)
         ./build-subdirectory/use_lib && ./build-subdirectory/use_core && ./build-subdirectory/use_transports
+
+    - name: Consume with pkg-config
+      run: |
+        export PKG_CONFIG_PATH="$PWD/install/lib/pkgconfig"
+        g++ -std=c++11 test/package/use_core.cpp $(pkg-config --cflags --libs super-modbus-core) -o pc_core
+        g++ -std=c++17 test/package/use_lib.cpp $(pkg-config --cflags --libs super-modbus) -o pc_lib
+        g++ -std=c++17 test/package/use_transports.cpp $(pkg-config --cflags --libs super-modbus-transports) \
+          -o pc_transports
+        ./pc_core && ./pc_lib && ./pc_transports
+
+    - name: Shared libraries
+      run: |
+        cmake -S . -B build-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF
+        cmake --build build-shared -j$(nproc)
+        (cd build-shared && ./test/run_tests --gtest_brief=1)
+        cmake --install build-shared --prefix "$PWD/install-shared"
+        ls -l install-shared/lib
+        cmake -S test/package -B build-package-shared -DCMAKE_PREFIX_PATH="$PWD/install-shared"
+        cmake --build build-package-shared
+        export LD_LIBRARY_PATH="$PWD/install-shared/lib"
+        ./build-package-shared/use_lib && ./build-package-shared/use_core && ./build-package-shared/use_transports
+
+    - name: Conan package
+      run: |
+        pipx install conan
+        conan profile detect
+        conan create . -s compiler.cppstd=17
+        conan create . -s compiler.cppstd=17 -o "&:shared=True"
+
+    - name: vcpkg port
+      run: |
+        "$VCPKG_INSTALLATION_ROOT/vcpkg" install super-modbus --overlay-ports="$PWD/packaging/vcpkg"
+        cmake -S test/package -B build-vcpkg \
+          -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+        cmake --build build-vcpkg
+        ./build-vcpkg/use_lib && ./build-vcpkg/use_core && ./build-vcpkg/use_transports
 
   # Build examples to ensure they compile
   build-examples:
@@ -404,18 +439,26 @@ jobs:
         timeout 30 ./build/example_gateway
         timeout 30 ./build/example_loopback
 
-    - name: Run the master example against both TCP server examples
+    - name: Run the master example against the three TCP server examples
       run: |
         ./build/example_slave 15502 &
         SLAVE_PID=$!
         ./build/example_tcp_server 15503 &
         SERVER_PID=$!
+        ./build/example_core_tcp_server 15504 &
+        CORE_SERVER_PID=$!
         sleep 1
         STATUS=0
         ./build/example_master tcp 127.0.0.1 15502 || STATUS=1
         ./build/example_master tcp 127.0.0.1 15503 || STATUS=1
-        kill $SLAVE_PID $SERVER_PID
+        ./build/example_master tcp 127.0.0.1 15504 || STATUS=1
+        kill $SLAVE_PID $SERVER_PID $CORE_SERVER_PID
         exit $STATUS
+
+    # Many clients, clients that misbehave and a device that keeps restarting, all at once: no wrong answer, no lost
+    # request without a cause, nothing left open. The weekly run in soak.yml goes on for much longer.
+    - name: Soak for half a minute
+      run: ./build/soak 30
 
   # Release build test
   release-build:
@@ -484,6 +527,37 @@ jobs:
           echo "Sanitizer ${{ matrix.sanitizer }} found issues"
           exit 1
         }
+
+    - name: Soak with ${{ matrix.sanitizer }} sanitizer
+      run: ./build-sanitizer/soak 20
+
+  # The rules about threads in the documentation, held to by ThreadSanitizer: it fails a test on any access to the
+  # same data from two threads that no lock orders
+  thread-sanitizer:
+    name: Thread Sanitizer (TSan)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+        # ThreadSanitizer cannot place its shadow memory when the kernel randomises addresses over more bits
+        sudo sysctl vm.mmap_rnd_bits=28
+
+    - name: Build with ThreadSanitizer
+      run: |
+        cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_TESTS=ON \
+          -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+        cmake --build build-tsan -j$(nproc)
+
+    - name: Run tests with ThreadSanitizer
+      run: ctest --test-dir build-tsan --output-on-failure -j$(nproc)
+
+    - name: Soak with ThreadSanitizer
+      run: ./build-tsan/soak 20
 
   # Security scanning with CodeQL
   codeql-analysis:
@@ -882,7 +956,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
-      integration-tests, build-examples, release-build, sanitizers,
+      integration-tests, build-examples, release-build, sanitizers, thread-sanitizer,
       codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, big-endian, fuzz, portability,
       markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis

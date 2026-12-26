@@ -3,3 +3,5 @@ build/
 build-*/
 docs/
 Doxyfile
+CMakeUserPresets.json
+__pycache__/

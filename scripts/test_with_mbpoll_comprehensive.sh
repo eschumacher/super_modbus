@@ -285,7 +285,7 @@ test_function_codes() {
     # - FC 22: Mask Write Register (not supported by mbpoll)
     # - FC 23: Read/Write Multiple Registers (not supported by mbpoll)
     # - FC 24: Read FIFO Queue (not supported by mbpoll)
-    # These are tested in the unit test suite (test/common/)
+    # These are tested in the unit test suite (test/blocking/)
 }
 
 # Main execution
@@ -346,7 +346,7 @@ main() {
     echo -e "  - FC 22: Mask Write Register"
     echo -e "  - FC 23: Read/Write Multiple Registers"
     echo -e "  - FC 24: Read FIFO Queue"
-    echo -e "${BLUE}  (These are tested in the unit test suite: test/common/)${NC}"
+    echo -e "${BLUE}  (These are tested in the unit test suite: test/blocking/)${NC}"
     echo ""
 
     # Cleanup will happen automatically via trap

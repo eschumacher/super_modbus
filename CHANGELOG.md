@@ -8,9 +8,27 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **`TcpServer`** (`super_modbus/transports/tcp_server.hpp`): a Modbus TCP server for many clients at once, in one
+  thread and without a line of sockets code: `TcpServer server(slave); server.Listen("0.0.0.0", 502);` and
+  `server.Poll(100)` in a loop. It serves a slave's registers or a `core::DataModel` of your own, disconnects
+  clients that send something else than Modbus, lets a client that does not read its replies hold up nobody, frees
+  the connections of clients that are gone (keepalive, `SetIdleTimeout()`), replaces the most silent client when
+  full (`SetMaxClients()`), asks an accept function of yours who may connect, and has trace, counters and
+  connection statistics. `SlaveBase::Model()` gives out a slave's data for it.
+- `examples/transports/example_tcp_server.cpp`
+- **pkg-config** files for the three layers (`super-modbus-core`, `super-modbus`, `super-modbus-transports`), a
+  version header (`super_modbus/core/version.hpp`: `SUPER_MODBUS_VERSION` and its parts), and shared libraries with
+  a version (`-DBUILD_SHARED_LIBS=ON`: `libsuper-modbus.so.0.3`)
+- **`SlaveBase::SetMutex()`** (and `RegisterBank::SetMutex()`): lets other threads read and update a slave's values
+  while one thread serves it, behind `Poll()` or a `TcpServer`. The slave locks the mutex only while it executes a
+  request, never while it waits for one.
+- Tests of the rules about threads with real threads (`test/transports/test_threads.cpp`), a CI job that runs the
+  whole suite under ThreadSanitizer, and `tools/soak`: the library under load for as long as wanted, with clients
+  that misbehave and a device that keeps restarting, run briefly by CI on every change and for longer once a week
+  (`.github/workflows/soak.yml`)
 - **Tracing and counters**, for finding out what a link is doing. `SetTrace(function, context)` on `core::Client`,
   `core::ServerSession`, the masters and the slaves reports every frame sent and all bytes received to a function
-  of yours; `TracePrinter` (`common/trace_printer.hpp`) is one that prints them, a line per frame. `Counters()`
+  of yours; `TracePrinter` (`blocking/trace_printer.hpp`) is one that prints them, a line per frame. `Counters()`
   says how requests ended (`core::ClientCounters`: ok, exceptions, timeouts, malformed, ...) and what a server did
   with what it received (`core::ServerCounters`), including `bad_frames`: the times bytes were dropped as no valid
   frame, which the decoders now count (`Decoder::Errors()`). No heap, and no cost to speak of when unused.
@@ -23,7 +41,7 @@ change the API; the "Changed" and "Removed" sections say how.
   polarity and delays. Tested against a recorded line and at the level of system calls, not yet on a transceiver.
 - **`super-modbus-transports`**: an optional library with `TcpTransport`, `TcpListener`, `UdpTransport` (client and
   server) and `SerialTransport` for Linux, macOS and Windows, installed with the rest
-  (`super-modbus::super-modbus-transports`). They wait in the operating system, never sleep, set `TCP_NODELAY`, and
+  (`super-modbus::transports`). They wait in the operating system, never sleep, set `TCP_NODELAY`, and
   give out their socket for your own event loop. `-DSUPER_MODBUS_TRANSPORTS=OFF` leaves it out. The serial port for
   Windows is compiled in CI but, for want of a port there, not run.
 - `cmake/toolchains/mingw-w64-x86_64.cmake`, and a CI job that cross-compiles the library, the transports and the
@@ -52,11 +70,22 @@ change the API; the "Changed" and "Removed" sections say how.
 - `slave.Poll(transport, wait_ms)`: wait up to `wait_ms` for a request, so a thread that serves requests needs no
   sleep
 - `PollingTransport`, for platforms that have nothing to wait on
-- `Result<T>` (`common/result.hpp`)
+- `Result<T>` (`blocking/result.hpp`)
 - Thread-safety of masters and slaves is documented
 
 ### Changed
 
+- **Breaking: one directory, one header and one CMake target per layer.** The core is `include/super_modbus/core/`
+  (and no longer needs three headers from elsewhere, so that directory can be copied on its own), the masters and
+  slaves are `include/super_modbus/blocking/`, and the transports `include/super_modbus/transports/`; include
+  `super_modbus/core/core.hpp`, `super_modbus/super_modbus.hpp` or the new `super_modbus/transports.hpp`. The
+  targets are `super-modbus::core`, `super-modbus::super-modbus` (was `super-modbus-lib`; the file is now
+  `libsuper-modbus.a`) and `super-modbus::transports`. The six headers that held one alias each
+  (`rtu/rtu_master.hpp` and the like) are gone: `RtuMaster` and the others are declared with their classes. The
+  README has the table of what moved where ("Upgrading from 0.2").
+- Examples are sorted by layer into `examples/core/`, `examples/blocking/` and `examples/transports/`; the programs
+  that the test scripts use moved to `tools/`. `example_tcp_server` is now the one on `TcpServer`; the one on the
+  core alone is `example_core_tcp_server`.
 - `core::ServeAdu()` takes an optional `ServerCounters *` as its last argument
 - **Breaking:** `MasterBase` has three more pure virtual functions (`SetTrace()`, `Counters()`, `ResetCounters()`).
   `BasicMaster` implements them; only a master class of your own derived from `MasterBase` has to
@@ -66,7 +95,7 @@ change the API; the "Changed" and "Removed" sections say how.
   `int Read(core::ByteSpan buffer, uint32_t timeout_ms)`, `int Write(core::ByteView data)` and an optional
   `Flush()`. `Read()` waits up to `timeout_ms` for the first byte (0 = do not wait, `kWaitForever` = no limit) and
   returns a negative number when the other side has closed the connection. `HasData()` and `AvailableBytes()` are
-  gone, as are `ByteReader`, `ByteWriter` and their headers: include `transport/byte_transport.hpp`. The blocking
+  gone, as are `ByteReader`, `ByteWriter` and their headers: include `blocking/byte_transport.hpp`. The blocking
   classes used to ask the transport again every millisecond; now a reply is processed the moment the transport
   returns it. Measured with `bench/bench_latency`, a Modbus TCP request over a local socket went from about
   1,100 µs to about 27 µs (a plain socket echo takes about 21 µs).
@@ -112,6 +141,9 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Fixed
 
+- The documentation told you to share a slave between threads by locking a mutex around `Poll()`. The serving thread
+  then holds the mutex nearly all the time, and a thread that wants to update a value got it a few times a second.
+  Use `SetMutex()` (above) instead; the documentation now says so.
 - A blocking master whose timeout ran out while it was still writing the request (a long frame on a slow serial
   line, a busy machine) reported `kTimeout` without looking whether the response had arrived. It now takes what
   is waiting in the transport, without waiting for more, before it says how the request ended. Found when a test

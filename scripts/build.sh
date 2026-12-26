@@ -100,7 +100,7 @@ if [ "$BUILD_TESTS" = "ON" ]; then
 fi
 
 echo "Library:"
-ls -lh libsuper-modbus-lib.a 2>/dev/null | awk '{print "  " $9 " (" $5 ")"}'
+ls -lh libsuper-modbus.a libsuper-modbus-transports.a 2>/dev/null | awk '{print "  " $9 " (" $5 ")"}'
 echo ""
 
 echo "To use with Modbus Poll:"

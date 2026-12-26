@@ -2,19 +2,29 @@
 
 Every example is built by `cmake -S . -B build -DBUILD_EXAMPLES=ON && cmake --build build`, and CI builds and runs them, so they stay in step with the library.
 
+The examples are sorted by the layer of the library they use, which is also what they include and link:
+
+| Directory | Layer | Includes | Links |
+|---|---|---|---|
+| `examples/core/` | The portable core alone | `super_modbus/core/core.hpp` | `super-modbus::core` (header-only) |
+| `examples/blocking/` | Masters and slaves over a transport that is not the library's | `super_modbus/super_modbus.hpp` | `super-modbus::super-modbus` |
+| `examples/transports/` | Complete programs on the library's sockets and serial ports | `super_modbus/transports.hpp` | `super-modbus::transports` |
+
 ## Where to start
 
 | You have | Start from | Uses |
 |---|---|---|
-| A microcontroller, an RTOS task or any codebase with its own I/O | `example_bare_metal.cpp` | core only (C++11, no heap, no OS) |
-| An event loop or an async framework, as a client | `example_event_loop.cpp` | core only |
-| An event loop or many connections, as a server | `example_tcp_server.cpp` | core only |
-| Devices on a serial line that TCP clients should reach | `example_gateway.cpp` | core and transports |
-| An OS and a device to talk to | `example_master.cpp` | blocking classes |
-| An OS and data to publish | `example_slave.cpp` | blocking classes |
-| No hardware at all | `example_core.cpp`, `example_master_slave_loopback.cpp` | both |
+| A microcontroller, an RTOS task or any codebase with its own I/O | `core/example_bare_metal.cpp` | core only (C++11, no heap, no OS) |
+| An event loop or an async framework, as a client | `core/example_event_loop.cpp` | core only |
+| An event loop of your own, as a server for many connections | `core/example_core_tcp_server.cpp` | core only |
+| Threads and your own way to send and receive bytes | `blocking/example_master_slave_loopback.cpp`, and [Transports](#transports) below | masters and slaves |
+| An OS and a device to talk to | `transports/example_master.cpp` | everything |
+| An OS and data to publish to many TCP clients | `transports/example_tcp_server.cpp` | everything |
+| An OS and data to publish to one client, or on a serial line | `transports/example_slave.cpp` | everything |
+| Devices on a serial line that TCP clients should reach | `transports/example_gateway.cpp` | core and transports |
+| No hardware at all | `core/example_core.cpp`, `blocking/example_master_slave_loopback.cpp` | |
 
-## Core only
+## `examples/core/`: the core only
 
 These include nothing but `super_modbus/core/core.hpp`. The core does no I/O: you pass it the bytes you received and the current time, and it tells you what to send.
 
@@ -34,7 +44,7 @@ An RTU server the way firmware would write it: a UART receive interrupt fills a 
 ./build/example_bare_metal
 ```
 
-It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/example_bare_metal.cpp`), which CI checks.
+It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/core/example_bare_metal.cpp`), which CI checks.
 
 ### `example_event_loop.cpp`
 
@@ -44,9 +54,34 @@ A Modbus TCP client in a single-threaded `poll()` loop on `core::Client`: three 
 ./build/example_event_loop
 ```
 
+### `example_core_tcp_server.cpp`
+
+A Modbus TCP server for any number of clients in one thread with `poll()`: one `ServerSession<MbapFraming>` per connection, all sharing one `DataModel`. Requests may arrive split over several reads or several to a read. Linux. This is what `TcpServer` does for you; start from it if the sockets belong to an event loop of your own.
+
+```bash
+./build/example_core_tcp_server 5502
+mbpoll -m tcp -a 1 -0 -r 0 -c 10 -1 -p 5502 127.0.0.1
+```
+
+## `examples/blocking/`: masters and slaves over your own transport
+
+`RtuMaster`, `TcpSlave` and the like read and write through a `ByteTransport` and block until they have an answer. They need no operating system, only a transport: see [Transports](#transports) for how to write one.
+
+### `example_master_slave_loopback.cpp` (target `example_loopback`)
+
+A master and a slave in one process joined by `MemoryTransport`. No hardware, no sockets; runs everywhere, including Windows.
+
+```bash
+./build/example_loopback
+```
+
+## `examples/transports/`: complete programs
+
+These use the library's own `TcpTransport`, `SerialTransport` and `TcpServer`, and build on Linux, macOS and Windows.
+
 ### `example_tcp_server.cpp`
 
-A Modbus TCP server for any number of clients in one thread with `poll()`: one `ServerSession<MbapFraming>` per connection, all sharing one `DataModel`. Requests may arrive split over several reads or several to a read. Linux.
+A Modbus TCP server for many clients at once on `TcpServer`: one thread, no sockets code, and the application's own values updated between two calls of `Poll()`. `trace` as second argument prints every frame.
 
 ```bash
 ./build/example_tcp_server 5502
@@ -61,10 +96,6 @@ A Modbus TCP to RTU gateway in one thread: TCP clients reach the devices on a se
 ./build/example_gateway                          # shows itself at work on a simulated line
 ./build/example_gateway /dev/ttyUSB0 19200 1502  # serial port, baud rate, TCP port
 ```
-
-## Blocking classes
-
-These use `RtuMaster`, `TcpSlave` and the like, which read and write through a `ByteTransport` and block until they have an answer. The programs that talk to the outside world use the library's own `TcpTransport`, `TcpListener` and `SerialTransport` and build on Linux, macOS and Windows.
 
 ### `example_master.cpp`
 
@@ -83,25 +114,18 @@ A small "thermostat" over TCP on `TcpSlave`: it maps registers and coils, serves
 ./build/example_slave 5502
 ```
 
-### `example_master_slave_loopback.cpp` (target `example_loopback`)
-
-A master and a slave in one process joined by `MemoryTransport`. No hardware, no sockets; runs everywhere, including Windows.
-
-```bash
-./build/example_loopback
-```
-
 ## Transports
 
-For Linux, macOS and Windows the library brings its own, in the `super-modbus-transports` target:
+For Linux, macOS and Windows the library brings its own, in the `super-modbus::transports` target (`super_modbus/transports.hpp` includes them all):
 
 | Header | Transport |
 |---|---|
-| `super_modbus/transport/tcp_transport.hpp` | `TcpTransport` (a connection; `TcpTransport::Connect()`) and `TcpListener` (`Accept()`) |
-| `super_modbus/transport/udp_transport.hpp` | `UdpTransport`, client or server; use it with `TcpMaster` and `TcpSlave`, since Modbus UDP uses the TCP frame format |
-| `super_modbus/transport/serial_transport.hpp` | `SerialTransport`: a serial port, 8E1 by default |
+| `super_modbus/transports/tcp_transport.hpp` | `TcpTransport` (a connection; `TcpTransport::Connect()`) and `TcpListener` (`Accept()`) |
+| `super_modbus/transports/tcp_server.hpp` | `TcpServer`: not a transport but a whole server for many TCP clients |
+| `super_modbus/transports/udp_transport.hpp` | `UdpTransport`, client or server; use it with `TcpMaster` and `TcpSlave`, since Modbus UDP uses the TCP frame format |
+| `super_modbus/transports/serial_transport.hpp` | `SerialTransport`: a serial port, 8E1 by default |
 
-All of them wait for bytes in the operating system, so nothing sleeps and a reply is seen the moment it arrives. Their sources in `src/transport/` are also the reference for writing your own.
+All of them wait for bytes in the operating system, so nothing sleeps and a reply is seen the moment it arrives. Their sources in `src/transports/` are also the reference for writing your own.
 
 For any other platform or medium, write one. A transport is two functions, plus `Flush()` if it buffers what it writes:
 
@@ -119,7 +143,7 @@ class MyTransport : public supermb::ByteTransport {
 
 ## Test programs
 
-Used by the scripts in `scripts/` and by CI; also handy against your own tools.
+In `tools/`, built along with the examples. Used by the scripts in `scripts/` and by CI; also handy against your own tools.
 
 | Program | What it is | Used by |
 |---|---|---|
@@ -127,6 +151,7 @@ Used by the scripts in `scripts/` and by CI; also handy against your own tools.
 | `testable_tcp_slave [address] [port] [unit]` | The same over TCP | `scripts/test_with_mbpoll_tcp.sh` |
 | `example_virtual_port_test <master\|slave> <port> <baud> [id]` | RTU master or slave on a serial port | `scripts/test_with_mbpoll_comprehensive.sh` |
 | `test_master_comprehensive <master_port> <slave_port> <baud> <id>` | Every master function against the library's slave | `scripts/test_master_comprehensive.sh` |
+| `soak [seconds] [clients]` | The library under load, with misbehaving clients and a restarting device; fails on any wrong answer or leak | CI, `.github/workflows/soak.yml` |
 
 Without hardware, `socat -d -d pty,raw,echo=0 pty,raw,echo=0` gives you two connected virtual serial ports.
 

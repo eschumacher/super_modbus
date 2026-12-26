@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/@SUPER_MODBUS_PC_PREFIX@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+
+Name: super-modbus-core
+Description: Modbus RTU, ASCII and TCP without I/O: the portable, header-only C++11 core of super-modbus
+URL: https://github.com/eschumacher/super_modbus
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}

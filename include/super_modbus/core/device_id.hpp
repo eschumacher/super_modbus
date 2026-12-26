@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "../common/function_code.hpp"
+#include "function_code.hpp"
 #include "pdu.hpp"
 #include "span.hpp"
 #include "status.hpp"

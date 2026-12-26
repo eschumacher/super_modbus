@@ -1,0 +1,17 @@
+{
+  "name": "super-modbus",
+  "version": "0.3.0",
+  "description": "Modbus RTU, ASCII and TCP: a portable core without I/O, blocking masters and slaves, transports",
+  "homepage": "https://github.com/eschumacher/super_modbus",
+  "license": "Apache-2.0",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../common/byte_order.hpp"
+#include "byte_order.hpp"
 
 namespace supermb {
 namespace core {

@@ -7,13 +7,9 @@
 #include <deque>
 #include <limits>
 #include <vector>
-#include "super_modbus/ascii/ascii_master.hpp"
-#include "super_modbus/ascii/ascii_slave.hpp"
+#include "super_modbus/blocking/master.hpp"
+#include "super_modbus/blocking/slave.hpp"
 #include "super_modbus/core/core.hpp"
-#include "super_modbus/rtu/rtu_master.hpp"
-#include "super_modbus/rtu/rtu_slave.hpp"
-#include "super_modbus/tcp/tcp_master.hpp"
-#include "super_modbus/tcp/tcp_slave.hpp"
 
 namespace supermb::test {
 

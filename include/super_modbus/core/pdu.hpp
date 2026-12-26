@@ -2,9 +2,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../common/byte_order.hpp"
-#include "../common/exception_code.hpp"
-#include "../common/function_code.hpp"
+#include "byte_order.hpp"
+#include "exception_code.hpp"
+#include "function_code.hpp"
 #include "span.hpp"
 #include "views.hpp"
 

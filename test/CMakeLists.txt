@@ -71,7 +71,9 @@ if (SUPER_MODBUS_HAS_TRANSPORTS)
 endif()
 
 include(GoogleTest)
-gtest_discover_tests(super_modbus_tests)
+gtest_discover_tests(super_modbus_tests TEST_LIST super_modbus_tests_found)
+# What ctest reads after the list of tests: it runs the tests with threads of their own one at a time
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/run_thread_tests_alone.cmake)
 
 # The fuzz targets without libFuzzer, run over the corpus in fuzz/corpus: whatever compiler and platform runs the
 # tests also runs every input the fuzzers found interesting, and the checks the targets make on each

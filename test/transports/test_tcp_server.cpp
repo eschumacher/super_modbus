@@ -1236,6 +1236,7 @@ TEST(TcpServerLateReplies, AnAnswerFromAnotherThreadIsHandedOverWithWake) {
     TcpMaster fast(fast_transport);
     slow.SetTimeout(5000);
     fast.SetTimeout(5000);
+    const auto start = Clock::now();  // before the first slow request, so none of the 30 ms can have begun earlier
     std::thread slow_client([&] {
       for (int i = 0; i < 3; ++i) {
         const auto values = slow.ReadHoldingRegisters(40, 0, 1);
@@ -1243,7 +1244,6 @@ TEST(TcpServerLateReplies, AnAnswerFromAnotherThreadIsHandedOverWithWake) {
       }
     });
     // While the slow answers are on their way, the units that are here answer at once
-    const auto start = Clock::now();
     int64_t slowest_ms = 0;
     for (int i = 0; i < 50; ++i) {
       const auto asked = Clock::now();

@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <gtest/gtest.h>
+#include <limits>
 #include <thread>
 #include <vector>
 #include "../support/test_support.hpp"
@@ -27,6 +28,8 @@ class WaitingTransport : public ByteTransport {
   std::vector<Bytes> written;
   std::function<void(const Bytes &)> on_write;
   bool closed{false};
+  size_t chunk{std::numeric_limits<size_t>::max()};  // most bytes one Read() returns
+  uint32_t slow_ms{0};  // how long the next Read() that has bytes takes to hand them over, as on a busy machine
 
   void Receive(const Bytes &bytes) { rx_.insert(rx_.end(), bytes.begin(), bytes.end()); }
 
@@ -39,7 +42,9 @@ class WaitingTransport : public ByteTransport {
       std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
       return 0;
     }
-    const size_t count = std::min(buffer.size(), rx_.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms));
+    slow_ms = 0;
+    const size_t count = std::min({buffer.size(), rx_.size(), chunk});
     std::copy_n(rx_.begin(), count, buffer.begin());
     rx_.erase(rx_.begin(), rx_.begin() + static_cast<std::ptrdiff_t>(count));
     return static_cast<int>(count);
@@ -234,6 +239,56 @@ TYPED_TEST(Waiting, ProcessIncomingFrameWaitsForItsTimeout) {
   this->transport.waits.clear();
   EXPECT_FALSE(this->slave.ProcessIncomingFrame(this->transport, 0));  // 0 = no limit
   EXPECT_EQ(this->transport.waits, std::vector<uint32_t>{kWaitForever});
+}
+
+// A busy machine can take longer between two reads of a frame than the frame is given. What has arrived is used
+// all the same: only a frame whose rest is not there has come too late.
+TYPED_TEST(Waiting, AResponseThatHasArrivedIsNotATimeoutHoweverLateItIsRead) {
+  this->AnswerWith({0x03, 0x02, 0x12, 0x34});
+  this->transport.chunk = 3;     // the response comes out of the transport in pieces,
+  this->transport.slow_ms = 60;  // and the first of them takes longer than the whole response is given
+  this->master.SetTimeout(20);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1), std::vector<uint16_t>{0x1234});
+
+  // The next exchange finds nothing left over
+  this->transport.slow_ms = 60;
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1), std::vector<uint16_t>{0x1234});
+}
+
+TYPED_TEST(Waiting, ARequestThatHasArrivedIsServedHoweverLateItIsRead) {
+  this->transport.Receive(TypeParam::Frame(1, 7, this->read_request));
+  this->transport.chunk = 3;
+  this->transport.slow_ms = 60;
+  EXPECT_TRUE(this->slave.ProcessIncomingFrame(this->transport, 20));
+  ASSERT_EQ(this->transport.written.size(), 1U);
+  const auto reply = TypeParam::Unframe(this->transport.written[0], core::Direction::kResponse);
+  EXPECT_EQ(reply.pdu, (Bytes{0x03, 0x02, 0x00, 0x00}));
+
+  // Nothing of it is left behind for the next call to stumble over
+  this->transport.Receive(TypeParam::Frame(1, 8, this->read_request));
+  EXPECT_TRUE(this->slave.Poll(this->transport));
+  EXPECT_EQ(this->transport.written.size(), 2U);
+}
+
+TYPED_TEST(Waiting, HalfAFrameIsStillTooLateHoweverItIsRead) {
+  Bytes frame = TypeParam::Frame(1, 7, this->read_request);
+  frame.resize(frame.size() / 2);
+  this->transport.Receive(frame);
+  this->transport.chunk = 3;
+  this->transport.slow_ms = 60;
+  EXPECT_FALSE(this->slave.ProcessIncomingFrame(this->transport, 20));
+  EXPECT_TRUE(this->transport.written.empty());
+
+  // And for a master: half a response, then nothing
+  this->transport.on_write = [this](const Bytes &request) {
+    const auto message = TypeParam::Unframe(request, core::Direction::kRequest);
+    Bytes half = TypeParam::Frame(message.unit_id, message.transaction_id, {0x03, 0x02, 0x12, 0x34});
+    half.resize(half.size() / 2);
+    this->transport.Receive(half);
+  };
+  this->transport.slow_ms = 60;
+  this->master.SetTimeout(20);
+  EXPECT_EQ(this->master.ReadHoldingRegisters(1, 0, 1).status(), Status::kTimeout);
 }
 
 TYPED_TEST(Waiting, SlaveDoesNotWaitOnAClosedConnection) {

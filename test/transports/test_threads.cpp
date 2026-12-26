@@ -20,16 +20,38 @@ int64_t MsSince(Clock::time_point start) {
 }
 
 /**
+ * @brief How long a test waits for another thread to get somewhere before it calls that a failure.
+ *
+ * No test here passes or fails by how fast threads are: where one has to see that another thread got on, it waits
+ * until it has, and this is only the limit for when something is really wrong. A machine that runs every test at
+ * once under ThreadSanitizer gives a thread a few milliseconds now and then.
+ */
+constexpr int64_t kPatienceMs = 30000;
+
+/** @brief Wait until `done` says so. False if it did not within kPatienceMs. */
+template <typename Done>
+bool Until(Done done) {
+  const auto start = Clock::now();
+  while (!done()) {
+    if (MsSince(start) > kPatienceMs) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));  // and not in the way of the thread waited for
+  }
+  return true;
+}
+
+/**
  * @brief Wait until a thread that calls Poll() without a time limit has got as far as `done` says.
  *
- * If it has not within five seconds, a client connects to `port`, which ends the wait of a server that was not
+ * If it has not within kPatienceMs, a client connects to `port`, which ends the wait of a server that was not
  * woken: the test then fails instead of standing still.
  */
 template <typename Done>
 bool WokenUntil(uint16_t port, Done done) {
   const auto start = Clock::now();
   while (!done()) {
-    if (MsSince(start) > 5000) {
+    if (MsSince(start) > kPatienceMs) {
       const TcpTransport unstick = TcpTransport::Connect("127.0.0.1", port, 5000);
       return false;
     }
@@ -149,7 +171,7 @@ TEST(Threads, ASlaveWithAMutexIsUpdatedByOtherThreadsWhileItIsServed) {
   std::thread serving([&] {
     TcpTransport connection = listener.Accept(20000);
     while (connection.IsOpen()) {
-      (void)slave.Poll(connection, 50);  // waits without the mutex
+      (void)slave.Poll(connection, kWaitForever);  // waits without the mutex, until the master hangs up
     }
   });
   // Two values that belong together, changed under one lock
@@ -179,33 +201,41 @@ TEST(Threads, ASlaveWithAMutexIsUpdatedByOtherThreadsWhileItIsServed) {
     }
   });
 
+  uint16_t written = 0;
   {
     TcpTransport transport = TcpTransport::Connect("127.0.0.1", listener.Port(), 5000);
     TcpMaster master(transport);
     master.SetTimeout(10000);
-    // Until there have been 500 exchanges and, however slow the machine, 100 ms in which to update
+    // One exchange, after which the serving thread is known to wait for the next request, with no time limit.
+    // That wait is not under the lock: while the master asks nothing, the other threads take the mutex as often as
+    // they like. Were it under the lock, they would never get it, because nothing ends the wait.
+    bool answered = master.ReadInputRegisters(1, 0, 2).has_value();
+    const uint32_t idle_from = updates;
+    EXPECT_TRUE(Until([&] { return updates >= idle_from + 100; }))
+        << "the values could not be updated while the slave waited for a request";
+
+    // Then requests and updates at once: 500 exchanges, and as many more as it takes until 100 updates have come
+    // between them, however the machine shares its time out
+    const uint32_t busy_from = updates;
     const auto start = Clock::now();
     uint16_t exchanges = 0;
     bool whole = true;
-    bool answered = true;
-    while (whole && answered && (exchanges < 500 || MsSince(start) < 100)) {
+    while (whole && answered && (exchanges < 500 || (updates < busy_from + 100 && MsSince(start) < kPatienceMs))) {
       const auto pair = master.ReadInputRegisters(1, 0, 2);
       answered = pair && master.WriteSingleRegister(1, 0, ++exchanges);
       whole = !pair || (*pair)[1] == static_cast<uint16_t>(~(*pair)[0]);
     }
-    stop = true;
-    updating.join();
-    reading.join();
     EXPECT_TRUE(answered);
     EXPECT_TRUE(whole) << "half of an update was served";
-    // The serving thread spends its time waiting for requests, and that is not time under the lock: were it, the
-    // other threads would get the mutex a few times a second
-    EXPECT_GT(updates, 100U);
-    const std::lock_guard<std::mutex> lock(mutex);
-    EXPECT_EQ(slave.GetHoldingRegister(0), exchanges);
-    EXPECT_EQ(written_seen, exchanges);
-  }  // the master hangs up, which ends the serving thread
+    EXPECT_GE(updates, busy_from + 100) << "the values could not be updated while requests were served";
+    written = exchanges;
+  }  // the master hangs up, which ends the serving thread: whatever went wrong above, no thread is left waiting
   serving.join();
+  stop = true;
+  updating.join();
+  reading.join();
+  EXPECT_EQ(slave.GetHoldingRegister(0), written);
+  EXPECT_EQ(written_seen, written);
 }
 
 // The same slave behind a TcpServer: Poll() waits for all clients without the mutex
@@ -220,10 +250,12 @@ TEST(Threads, ATcpServerServesASlaveThatOtherThreadsUpdate) {
   const uint16_t port = server.Port();
 
   std::atomic<bool> stop{false};
+  std::atomic<bool> ended{false};
   std::thread serving([&] {
     while (!stop) {
-      (void)server.Poll(50);
+      (void)server.Poll(kWaitForever);
     }
+    ended = true;
   });
   std::atomic<uint32_t> updates{0};
   std::thread updating([&] {
@@ -240,32 +272,55 @@ TEST(Threads, ATcpServerServesASlaveThatOtherThreadsUpdate) {
 
   std::atomic<int> failures{0};
   std::atomic<uint32_t> reads{0};
-  std::vector<std::thread> clients;
-  for (int i = 0; i < 4; ++i) {
-    clients.emplace_back([&] {
-      TcpTransport transport = TcpTransport::Connect("127.0.0.1", port, 5000);
-      TcpMaster master(transport);
-      master.SetTimeout(10000);
-      const auto start = Clock::now();
-      for (int exchange = 0; exchange < 300 || MsSince(start) < 100; ++exchange) {
-        const auto pair = master.ReadInputRegisters(1, 0, 2);
-        if (!pair || (*pair)[1] != static_cast<uint16_t>(~(*pair)[0])) {
-          ++failures;
-          return;
+  uint32_t updates_wanted = 0;
+  {
+    // One client that stays connected and asks once: after its reply the server is known to wait for its clients,
+    // with no time limit. That wait is not under the lock: while nobody asks, the values are updated as often as
+    // the other thread likes. Were it under the lock, they would never be, because nothing ends the wait.
+    TcpTransport quiet_transport = TcpTransport::Connect("127.0.0.1", port, 5000);
+    TcpMaster quiet(quiet_transport);
+    quiet.SetTimeout(10000);
+    EXPECT_TRUE(quiet.ReadInputRegisters(1, 0, 2).has_value());
+    const uint32_t idle_from = updates;
+    EXPECT_TRUE(Until([&] { return updates >= idle_from + 100; }))
+        << "the values could not be updated while the server waited for its clients";
+
+    // Then four clients at once: 300 reads each, and as many more as it takes until 100 updates have come between
+    // them, however the machine shares its time out
+    const uint32_t busy_from = updates;
+    std::vector<std::thread> clients;
+    for (int i = 0; i < 4; ++i) {
+      clients.emplace_back([&] {
+        TcpTransport transport = TcpTransport::Connect("127.0.0.1", port, 5000);
+        TcpMaster master(transport);
+        master.SetTimeout(10000);
+        const auto start = Clock::now();
+        for (int exchange = 0; exchange < 300 || (updates < busy_from + 100 && MsSince(start) < kPatienceMs);
+             ++exchange) {
+          const auto pair = master.ReadInputRegisters(1, 0, 2);
+          if (!pair || (*pair)[1] != static_cast<uint16_t>(~(*pair)[0])) {
+            ++failures;
+            return;
+          }
+          ++reads;
         }
-        ++reads;
-      }
-    });
-  }
-  for (std::thread &client : clients) {
-    client.join();
+      });
+    }
+    for (std::thread &client : clients) {
+      client.join();
+    }
+    updates_wanted = busy_from + 100;
   }
   stop = true;
-  updating.join();
+  // The server waits without a time limit: this is what ends it
+  EXPECT_TRUE(server.Wake());
+  const bool woken = WokenUntil(port, [&ended] { return ended.load(); });
   serving.join();
+  updating.join();
+  EXPECT_TRUE(woken);
   EXPECT_EQ(failures, 0);
   EXPECT_GE(reads, 1200U);
-  EXPECT_GT(updates, 100U);
+  EXPECT_GE(updates, updates_wanted) << "the values could not be updated while requests were served";
 }
 
 // "Any thread may call Wake()": while the server serves, waits without a time limit, and is stopped by a wake-up
@@ -305,7 +360,8 @@ TEST(Threads, ATcpServerIsWokenByOtherThreadsWhileItServes) {
     TcpMaster master(transport);
     master.SetTimeout(10000);
     const auto start = Clock::now();
-    for (uint16_t exchange = 1; exchange <= 300 || MsSince(start) < 100; ++exchange) {
+    // 300 exchanges, and as many more as it takes until the other threads have woken the server 100 times
+    for (uint16_t exchange = 1; exchange <= 300 || (wakes < 100 && MsSince(start) < kPatienceMs); ++exchange) {
       if (!master.WriteSingleRegister(1, 0, exchange) ||
           master.ReadHoldingRegisters(1, 0, 1) != std::vector<uint16_t>{exchange}) {
         ++failures;
@@ -323,7 +379,7 @@ TEST(Threads, ATcpServerIsWokenByOtherThreadsWhileItServes) {
   serving.join();
   EXPECT_TRUE(woken);
   EXPECT_EQ(failures, 0);
-  EXPECT_GT(wakes, 0U);
+  EXPECT_GE(wakes, 100U);
   EXPECT_GT(returns, 0U);
 }
 
@@ -392,7 +448,9 @@ TEST(Threads, ATcpServerIsClosedAndReopenedWhileOtherThreadsWakeIt) {
     });
   }
   int failures = 0;
-  for (int round = 0; round < 200; ++round) {
+  // 200 times, and as many more as it takes until a call from another thread has found the server listening
+  const auto start = Clock::now();
+  for (int round = 0; round < 200 || (woken == 0 && MsSince(start) < kPatienceMs); ++round) {
     if (!server.Listen("127.0.0.1", 0)) {
       ++failures;
       break;

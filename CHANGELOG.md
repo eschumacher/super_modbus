@@ -72,6 +72,21 @@ change the API; the "Changed" and "Removed" sections say how.
   polled every 100 ms to notice Ctrl+C.
 - The macOS job of CI still runs on every change but no longer decides whether "CI Summary" passes: GitHub often
   has no macOS runner free and cancels the job before it starts.
+- `ctest` runs the tests named `Threads.*` one at a time, with no other test beside them: they keep several
+  processors busy on purpose.
+
+### Fixed
+
+- **A frame that has arrived is used, however late it is read.** A blocking master reported `kTimeout`, and a
+  blocking slave dropped the request, when the time limit ran out between two reads of a frame that was already
+  waiting in the transport: a busy machine can take that long. The slave then also left the rest of the frame
+  behind, for its next call to take for the start of a request. Both now take what is waiting, without waiting
+  for more, before they give up; a frame whose rest is not there still ends as before. Found when two tests with
+  time limits of 5 and 10 ms failed now and then under ThreadSanitizer on a busy machine.
+- Tests that passed or failed by how fast the machine was. Two of them (`Threads.*`) counted how often a value was
+  updated in 100 ms, and failed in CI's ThreadSanitizer and macOS jobs when the tests beside them took the
+  processors. They now wait until what they check has happened, with a limit of 30 s that only a real fault
+  reaches.
 
 ## [0.3.0] - 2026-12-26
 

@@ -50,16 +50,30 @@ bool ReadFrame(typename Framing::Decoder &decoder, ByteTransport &transport, uin
                const uint32_t *start_wait_ms = nullptr, const core::Tracer &tracer = core::Tracer()) {
   std::array<uint8_t, Framing::kMaxAduSize> buffer{};
   bool waiting_for_start = start_wait_ms != nullptr;
+  bool found_nothing = false;              // the last thing the transport said was that nothing had arrived
+  size_t late_budget = 2 * buffer.size();  // the most that is still read once the time is up
   uint32_t start = NowMs();
   while (!decoder.Failed()) {
     const uint32_t wait_ms = waiting_for_start ? *start_wait_ms : Remaining(start, timeout_ms);
-    if (wait_ms == 0 && !waiting_for_start) {
-      break;  // the time is up
+    size_t wanted = std::min(decoder.BytesWanted(), buffer.size());
+    const bool late = wait_ms == 0 && !waiting_for_start;
+    if (late) {
+      // The time is up. If the transport has not just been found empty, the rest of the frame may be waiting in it:
+      // a busy machine can take the whole time between two reads, and that is no reason to drop a frame that has
+      // arrived, and to leave half of it behind for the next call to stumble over. So take what is there, without
+      // waiting. The amount is bounded, so a peer that never stops sending cannot hold the caller here.
+      if (found_nothing || late_budget == 0) {
+        break;
+      }
+      wanted = std::min(wanted, late_budget);
     }
-    const size_t wanted = std::min(decoder.BytesWanted(), buffer.size());
     const int count = transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
     if (count < 0 || (count == 0 && waiting_for_start)) {
       return false;
+    }
+    found_nothing = count == 0;
+    if (late) {
+      late_budget -= static_cast<size_t>(count);
     }
     if (waiting_for_start) {
       waiting_for_start = false;
@@ -159,7 +173,10 @@ core::Reply Exchange(core::Client<Framing, MaxPending> &client, ByteTransport &t
       const size_t wanted = std::min(client.BytesWanted(), buffer.size());
       const int count = transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
       found_nothing = count == 0;
-      if (ended(count, NowMs())) {
+      // Bytes that have arrived are not held against the clock: the first part of a response says nothing about
+      // the rest being late, which may be waiting in the transport. Whether the time is up is decided below, once
+      // there is nothing left to wait for.
+      if (ended(count, count > 0 ? started_ms : NowMs())) {
         return reply;
       }
       continue;

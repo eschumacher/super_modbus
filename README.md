@@ -20,7 +20,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: 400+ unit tests run against RTU, ASCII and TCP alike, fuzz targets for everything that parses bytes, and interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: close to 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows, macOS and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
@@ -416,12 +416,21 @@ make
 
 ### Unit Tests
 
-The test suite has 400+ tests and runs in a few seconds:
+The test suite has close to 500 tests and runs in a few seconds:
 
-- `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation
+- `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation. These tests reach 98.9% of the core's branches; what is left are checks that no caller can fail. CI fails below 97%.
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
 - `test/transport/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
-- `test/rtu/`, `test/ascii/`, `test/tcp/`: frames, edge cases, broadcast, file records, FIFO queues, event logs
+- `test/transport/test_os_transports.cpp`: the TCP, UDP and serial transports against real sockets and pseudo-terminals
+- `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
+
+CI runs the suite with GCC and Clang, with sanitizers and Valgrind, on Windows and macOS, and on s390x under QEMU. The last is a big-endian machine: registers are big-endian on the wire, so a byte-order mistake can go unnoticed on the little-endian machines everything else runs on. To do the same locally:
+
+```bash
+sudo apt-get install g++-s390x-linux-gnu qemu-user
+cmake -S . -B build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/s390x-linux-gnu.cmake -DBUILD_TESTS=ON
+cmake --build build-s390x -j$(nproc) && ctest --test-dir build-s390x
+```
 
 Run tests with:
 
@@ -437,10 +446,10 @@ ctest --output-on-failure
 ```bash
 CC=clang CXX=clang++ cmake -S . -B build-fuzz -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
 cmake --build build-fuzz -j
-mkdir -p corpus && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 corpus
+mkdir -p found && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 found fuzz/corpus/fuzz_server
 ```
 
-CI runs each target for a minute on every push.
+`fuzz/corpus` holds, for each target, a small set of inputs that reaches everything the fuzzers have reached so far (about 320 files, 50 KB). Fuzzing starts from it, in CI for a minute per target on every push. The ordinary tests replay it too (`ctest -R FuzzCorpus`), without libFuzzer, so every compiler and platform that runs the tests also runs these inputs and the checks the targets make on each. After changing what the library parses, `scripts/update_fuzz_corpus.sh` fuzzes for a while and reduces the corpus again.
 
 ### Interoperability
 
@@ -471,7 +480,7 @@ On a four-core Linux machine (medians, microseconds):
 | `RtuMaster` and `RtuSlave` | 28 | 7 |
 | Core in memory, no socket | 0.05 | - |
 
-The blocking classes cost a little more than the event-driven client because the example socket transport makes two system calls for each piece of a frame it reads (wait, then read).
+The blocking classes cost a little more than the event-driven client because `TcpTransport` makes two system calls for each piece of a frame it reads (wait, then read).
 
 CI runs it on every push, puts the table in the job summary, and fails if a blocking class adds more than 250 µs to the echo (which a polling wait anywhere in the request path would). It needs Linux.
 

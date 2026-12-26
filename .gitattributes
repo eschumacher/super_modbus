@@ -1,0 +1,2 @@
+# Inputs for the fuzz targets: bytes, whatever they look like
+fuzz/corpus/** binary

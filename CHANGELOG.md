@@ -15,6 +15,11 @@ change the API; the "Changed" and "Removed" sections say how.
   Windows is compiled in CI but, for want of a port there, not run.
 - `cmake/toolchains/mingw-w64-x86_64.cmake`, and a CI job that cross-compiles the library, the transports and the
   examples for Windows with MinGW-w64
+- `fuzz/corpus`: for each fuzz target, a small set of inputs that reaches everything the fuzzers have reached.
+  Fuzzing starts from it, the tests replay it with any compiler (`ctest -R FuzzCorpus`, `fuzz/replay_main.cpp`),
+  and `scripts/update_fuzz_corpus.sh` renews it.
+- `cmake/toolchains/s390x-linux-gnu.cmake`, and a CI job that runs the tests on this big-endian target under QEMU
+- Tests for the branches of the core that none reached (94.7% to 98.9%), and a CI check that fails below 97%
 - **Read Device Identification** (function code 43, MEI type 14), in the core and in the blocking classes:
   `core::Request::ReadDeviceIdentification()` and `Reply::DeviceId()`, `DataModel::ReadDeviceIdObject()`,
   `master.ReadDeviceIdentification()` (which follows "more follows" until it has everything),

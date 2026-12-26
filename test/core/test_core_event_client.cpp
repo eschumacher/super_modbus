@@ -974,3 +974,97 @@ TEST(EventClientDefaults, PendingRequestsByFraming) {
   EXPECT_EQ(rtu.Start(Request::ReadHoldingRegisters(1, 0, 1), tx, 0).status, Status::kPending);
   EXPECT_EQ(rtu.Start(Request::ReadHoldingRegisters(1, 0, 1), tx, 0).status, Status::kBusy);
 }
+
+TYPED_TEST(EventClient, AReplyGivesOnlyWhatItsRequestAskedFor) {
+  uint16_t status_word = 7;
+  uint16_t event_count = 7;
+  // A reply with registers has no exception status, event counter or identification in it
+  Reply reply = this->Exchange(Request::ReadHoldingRegisters(1, 0, 2));
+  ASSERT_EQ(reply.status, Status::kOk);
+  EXPECT_EQ(reply.Registers().size(), 2U);
+  EXPECT_EQ(reply.ExceptionStatus(), 0);
+  EXPECT_FALSE(reply.EventCounter(status_word, event_count));
+  EXPECT_TRUE(reply.DeviceId().objects.empty());
+
+  reply = this->Exchange(Request::ReadExceptionStatus(1));
+  ASSERT_EQ(reply.status, Status::kOk);
+  EXPECT_EQ(reply.ExceptionStatus(), 0x6D);
+  EXPECT_FALSE(reply.EventCounter(status_word, event_count));
+  reply = this->Exchange(Request::GetCommEventCounter(1));
+  ASSERT_EQ(reply.status, Status::kOk);
+  EXPECT_TRUE(reply.EventCounter(status_word, event_count));
+  EXPECT_EQ(status_word, 0);
+  EXPECT_EQ(reply.ExceptionStatus(), 0);
+
+  // Nor does a reply that says the device refused
+  reply = this->Answer({0x87, 0x04}, Request::ReadExceptionStatus(1));
+  ASSERT_EQ(reply.status, Status::kException);
+  EXPECT_EQ(reply.ExceptionStatus(), 0);
+  reply = this->Answer({0x8B, 0x04}, Request::GetCommEventCounter(1));
+  ASSERT_EQ(reply.status, Status::kException);
+  EXPECT_FALSE(reply.EventCounter(status_word, event_count));
+  reply = this->Answer({0xAB, 0x01}, Request::ReadDeviceIdentification(1));
+  ASSERT_EQ(reply.status, Status::kException);
+  EXPECT_TRUE(reply.DeviceId().objects.empty());
+}
+
+TYPED_TEST(EventClient, RefusesAPduOrABufferOfTheWrongSize) {
+  const Bytes pdu(kMaxPduSize + 1, 0x41);
+  EXPECT_EQ(this->Start(Request::Pdu(1, ByteView(pdu.data(), kMaxPduSize))).status, Status::kPending);
+  this->client.Reset();
+  EXPECT_EQ(this->Start(Request::Pdu(1, ByteView(pdu.data(), kMaxPduSize + 1))).status, Status::kInvalidArgument);
+  // Room for the PDU alone is not room for its frame
+  uint8_t tight[6];
+  const Started started = this->client.Start(Request::ReadHoldingRegisters(1, 0, 1), tight, 0);
+  EXPECT_EQ(started.size, 0U);
+  EXPECT_EQ(started.status, Status::kInvalidArgument);
+  EXPECT_EQ(this->client.Outstanding(), 0U);
+  EXPECT_EQ(this->Exchange(Request::ReadHoldingRegisters(1, 0, 1)).status, Status::kOk);
+}
+
+TEST_F(RtuEventClient, NotifyIdleReportsWhatAbortEnded) {
+  ASSERT_EQ(Start(Request::ReadHoldingRegisters(1, 0, 1)).status, Status::kPending);
+  client.Abort();
+  Reply reply;
+  ASSERT_TRUE(client.NotifyIdle(0, reply));
+  EXPECT_EQ(reply.status, Status::kTransportError);
+  EXPECT_FALSE(client.NotifyIdle(0, reply));
+  EXPECT_EQ(client.Outstanding(), 0U);
+}
+
+TEST_F(RtuEventClient, AnotherUnitsFrameBehindNoiseIsNotTheResponse) {
+  ASSERT_EQ(Start(Request::ReadHoldingRegisters(1, 0, 1)).status, Status::kPending);
+  Bytes bytes{0x01, 0x03, 0xF0};  // looks like the start of a long response, so the decoder waits for the rest
+  const Bytes other = Frame<RtuFraming>(2, 0, {0x03, 0x02, 0x00, 0x2A});
+  bytes.insert(bytes.end(), other.begin(), other.end());
+  Reply reply;
+  EXPECT_FALSE(Poll(bytes, 1, reply));
+  EXPECT_FALSE(client.NotifyIdle(1, reply));  // the silence releases unit 2's frame, which is none of ours
+  EXPECT_EQ(client.Outstanding(), 1U);
+  ASSERT_TRUE(Poll(Frame<RtuFraming>(1, 0, {0x03, 0x02, 0x00, 0x2B}), 2, reply));
+  EXPECT_EQ(reply.status, Status::kOk);
+  EXPECT_EQ(reply.Registers()[0], 0x2B);
+}
+
+TEST_F(TcpEventClient, NextTimeoutIsTheEarliestDeadlineWhateverTheOrderOfTheRequests) {
+  for (const uint32_t timeout_ms : {500U, 100U, 300U}) {
+    client.SetTimeout(timeout_ms);
+    ASSERT_EQ(Start(Request::ReadHoldingRegisters(1, 0, 1), 0).status, Status::kPending);
+  }
+  uint32_t wait_ms = 0;
+  ASSERT_TRUE(client.NextTimeout(40, wait_ms));
+  EXPECT_EQ(wait_ms, 60U);
+  Reply reply;
+  ASSERT_TRUE(Poll({}, 100, reply));
+  EXPECT_EQ(reply.status, Status::kTimeout);
+  ASSERT_TRUE(client.NextTimeout(100, wait_ms));
+  EXPECT_EQ(wait_ms, 200U);
+  // What has ended and has not been reported yet is due at once
+  client.Abort();
+  ASSERT_TRUE(client.NextTimeout(100, wait_ms));
+  EXPECT_EQ(wait_ms, 0U);
+  EXPECT_TRUE(Poll({}, 100, reply));
+  EXPECT_TRUE(Poll({}, 100, reply));
+  EXPECT_FALSE(Poll({}, 100, reply));
+  EXPECT_FALSE(client.NextTimeout(100, wait_ms));
+}

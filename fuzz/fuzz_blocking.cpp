@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -16,7 +17,7 @@ using supermb::core::Status;
 
 void Check(bool condition) {
   if (!condition) {
-    __builtin_trap();
+    std::abort();
   }
 }
 

@@ -192,6 +192,16 @@ jobs:
         cd build
         make coverage-super_modbus_tests
 
+    - name: Branch coverage of the portable core
+      run: |
+        # The core is what every user of the library runs, on targets where it cannot be debugged, so its tests
+        # should reach every branch. They reach 98.9%; what is left are checks that no caller can fail. The limit
+        # leaves room for another such check and none for a feature without tests.
+        python3 -m venv .venv-gcovr
+        .venv-gcovr/bin/pip install gcovr==8.9
+        .venv-gcovr/bin/gcovr -r . build --filter 'include/super_modbus/core/' --txt-metric branch --merge-lines \
+          --exclude-throw-branches --exclude-unreachable-branches --fail-under-branch 97 -s
+
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v7
       with:
@@ -636,6 +646,33 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
         cmake --build build-mingw -j$(nproc)
 
+  # Every other job runs on little-endian machines. Registers are big-endian on the wire, so byte-order mistakes
+  # can hide there; on a big-endian machine they cannot. s390x is one, and QEMU runs its programs here.
+  big-endian:
+    name: Tests on a big-endian target (s390x under QEMU)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake file g++-s390x-linux-gnu qemu-user
+
+    - name: Build
+      run: |
+        # Without the transports: sockets and serial ports are the emulated system's business, not byte order
+        cmake -S . -B build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/s390x-linux-gnu.cmake \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF -DSUPER_MODBUS_TRANSPORTS=OFF \
+          -DSUPER_MODBUS_WARNINGS_AS_ERRORS=ON
+        cmake --build build-s390x -j$(nproc)
+
+    - name: Check that the test program is big-endian
+      run: file build-s390x/test/run_tests | grep "MSB"
+
+    - name: Run the tests and replay the fuzz corpus
+      run: ctest --test-dir build-s390x --output-on-failure -j$(nproc) --timeout 300
+
   # Random input against everything that parses bytes from the wire, with ASan and UBSan watching
   fuzz:
     name: Fuzzing (libFuzzer)
@@ -654,11 +691,13 @@ jobs:
           -DBUILD_FUZZERS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
         cmake --build build-fuzz -j$(nproc)
 
-    - name: Fuzz each target for a minute
+    - name: Fuzz each target for a minute, starting from the corpus in the repository
       run: |
         for target in fuzz_server fuzz_parsers fuzz_event_client fuzz_blocking; do
-          mkdir -p "corpus/$target"
-          ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 "corpus/$target"
+          # What is found goes to the first directory; the second is only read
+          mkdir -p "found/$target"
+          ./build-fuzz/fuzz/$target -max_total_time=60 -timeout=10 -print_final_stats=1 \
+            "found/$target" "fuzz/corpus/$target"
         done
 
     - name: Upload the inputs that failed
@@ -763,7 +802,7 @@ jobs:
 
         # pipefail: without it the step would report what tee returns and never fail
         set -o pipefail
-        codespell --skip="*.gcda,*.gcno,*.info,*.gcov,build,.git" \
+        codespell --skip="*.gcda,*.gcno,*.info,*.gcov,build,.git,./fuzz/corpus" \
           --ignore-words=.codespell-ignore \
           --check-filenames \
           --check-hidden \
@@ -844,7 +883,7 @@ jobs:
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
       integration-tests, build-examples, release-build, sanitizers,
-      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, fuzz, portability,
+      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, big-endian, fuzz, portability,
       markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis
     ]

@@ -328,3 +328,21 @@ TEST(CoreMbapFraming, FailsOnInvalidHeaderUntilReset) {
     EXPECT_TRUE(decoder.Next(in));
   }
 }
+
+TEST(CoreAsciiFraming, AFrameThatIsTooLongIsDroppedAndTheNextOneRead) {
+  // The longest frame there can be: unit id, 253 bytes of PDU, checksum
+  Message longest{0x11, 0, Bytes(kMaxPduSize, 0x5A)};
+  longest.pdu[0] = 0x41;
+  const Bytes frame = Encode<AsciiFraming>(longest);
+  ASSERT_EQ(frame.size(), AsciiFraming::kMaxAduSize);
+  EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, frame, 7), (std::vector<Message>{longest}));
+
+  // One more byte than that cannot be a frame, whatever it ends with
+  const std::string valid = ":1103006B00037E\r\n";
+  for (const size_t digits : {512U, 514U, 2000U}) {
+    const std::string text = ":" + std::string(digits, '1') + "\r\n" + valid;
+    EXPECT_EQ(DecodeAll<AsciiFraming>(Direction::kRequest, Bytes(text.begin(), text.end()), 5),
+              (std::vector<Message>{{0x11, 0, {0x03, 0x00, 0x6B, 0x00, 0x03}}}))
+        << digits;
+  }
+}

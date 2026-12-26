@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "super_modbus/core/core.hpp"
 
@@ -13,7 +14,7 @@ namespace fuzz {
 /** @brief Stop the fuzzer: an invariant of the library does not hold. */
 inline void Require(bool condition) {
   if (!condition) {
-    __builtin_trap();
+    abort();  // libFuzzer reports it with the input; so does a test that replays the corpus
   }
 }
 

@@ -65,6 +65,16 @@ endif()
 include(GoogleTest)
 gtest_discover_tests(super_modbus_tests)
 
+# The fuzz targets without libFuzzer, run over the corpus in fuzz/corpus: whatever compiler and platform runs the
+# tests also runs every input the fuzzers found interesting, and the checks the targets make on each
+foreach (fuzz_target fuzz_server fuzz_parsers fuzz_event_client fuzz_blocking)
+    add_executable(replay_${fuzz_target}
+        ${PROJECT_SOURCE_DIR}/fuzz/${fuzz_target}.cpp ${PROJECT_SOURCE_DIR}/fuzz/replay_main.cpp)
+    target_link_libraries(replay_${fuzz_target} PRIVATE ${PROJECT_NAME}-lib)
+    add_test(NAME FuzzCorpus.${fuzz_target}
+        COMMAND replay_${fuzz_target} ${PROJECT_SOURCE_DIR}/fuzz/corpus/${fuzz_target})
+endforeach()
+
 option(COVERAGE "Enable coverage reporting" OFF)
 if (COVERAGE)
     # Only add coverage flags when coverage is explicitly enabled

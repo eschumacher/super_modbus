@@ -400,3 +400,138 @@ TEST(CoreServerSession, AddressingAndBroadcast) {
   EXPECT_EQ(send(0, {0x03, 0, 1, 0, 1}), 0U);
   EXPECT_EQ(send(5, {0x03, 0, 1, 0, 1}), 7U);
 }
+
+namespace {
+
+/** @brief A model that refuses every register write with one code, and reports sizes beyond what it was given. */
+class OddModel final : public DataModel {
+ public:
+  ExceptionCode WriteHoldingRegisters(uint16_t /*address*/, RegisterView /*in*/) override { return refusal; }
+  ExceptionCode ReportServerId(ByteSpan out, size_t &size) override { return Claim(out, size); }
+  ExceptionCode Diagnostics(uint16_t /*sub_function*/, ByteView /*data*/, ByteSpan out, size_t &size) override {
+    return Claim(out, size);
+  }
+  ExceptionCode HandleCustom(uint8_t /*function_code*/, ByteView /*request*/, ByteSpan out, size_t &size) override {
+    return Claim(out, size);
+  }
+
+  ExceptionCode refusal = ExceptionCode::kNone;
+  size_t beyond = 0;  // how many bytes more than there is room for
+
+ private:
+  ExceptionCode Claim(ByteSpan out, size_t &size) const {
+    size = out.size() + beyond;
+    return ExceptionCode::kNone;
+  }
+};
+
+}  // namespace
+
+TEST(CoreServerLimits, NeedsARequestAndRoomForAnyResponse) {
+  ArrayModel model;
+  Server server;
+  Bytes response(kMaxPduSize);
+  EXPECT_EQ(server.ProcessPdu(model, ByteView(), response), 0U);
+  EXPECT_EQ(server.ProcessPdu(model, Bytes{0x03, 0, 0, 0, 1}, ByteSpan(response.data(), kMaxPduSize - 1)), 0U);
+  // Neither was a message: the event log starts with the request that reads it
+  response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+  EXPECT_EQ(response, (Bytes{0x0C, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x80}));
+
+  // The same through a session: with too little room for a reply, nothing is answered
+  uint8_t small[16];
+  size_t reply_size = 99;
+  const Bytes pdu{0x03, 0, 0, 0, 1};
+  EXPECT_EQ(ServeAdu<RtuFraming>(server, model, 1, Adu(1, 0, ByteView(pdu.data(), pdu.size())), small, reply_size),
+            ServeResult::kIgnored);
+  EXPECT_EQ(reply_size, 0U);
+}
+
+TEST(CoreServerLimits, AModelThatReportsMoreThanItHadRoomForIsAServerFailure) {
+  OddModel model;
+  Server server;
+  const auto request = [&](const Bytes &pdu) {
+    Bytes response(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, pdu, response));
+    return response;
+  };
+  // Filling the room to the last byte is fine
+  EXPECT_EQ(request({0x11}).size(), kMaxPduSize);
+  EXPECT_EQ(request({0x08, 0x00, 0x02, 0x00, 0x00}).size(), kMaxPduSize);
+  EXPECT_EQ(request({0x41, 0x01}).size(), kMaxPduSize);
+  model.beyond = 1;
+  EXPECT_EQ(request({0x11}), (Bytes{0x91, 0x04}));
+  EXPECT_EQ(request({0x08, 0x00, 0x02, 0x00, 0x00}), (Bytes{0x88, 0x04}));
+  EXPECT_EQ(request({0x41, 0x01}), (Bytes{0xC1, 0x04}));
+  // Diagnostics needs its sub-function, with or without a model that knows it
+  EXPECT_EQ(request({0x08, 0x00}), (Bytes{0x88, 0x03}));
+}
+
+TEST(CoreServerLimits, TheEventLogRecordsHowEachRequestEnded) {
+  // Send events as the specification defines them: bit 6, and bit 0 for exceptions 1 to 3, bit 1 for 4, bit 2 for
+  // 5 and 6. The other codes have no bit of their own.
+  const std::vector<std::pair<ExceptionCode, uint8_t>> cases = {
+      {ExceptionCode::kIllegalFunction, 0x41},
+      {ExceptionCode::kIllegalDataAddress, 0x41},
+      {ExceptionCode::kIllegalDataValue, 0x41},
+      {ExceptionCode::kServerDeviceFailure, 0x42},
+      {ExceptionCode::kAcknowledge, 0x44},
+      {ExceptionCode::kServerDeviceBusy, 0x44},
+      {ExceptionCode::kMemoryParityError, 0x40},
+      {ExceptionCode::kGatewayPathUnavailable, 0x40},
+      {ExceptionCode::kGatewayTargetDeviceFailedToRespond, 0x40},
+  };
+  for (const auto &entry : cases) {
+    OddModel model;
+    model.refusal = entry.first;
+    Server server;
+    Bytes response(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, Bytes{0x06, 0x00, 0x00, 0x00, 0x01}, response));
+    EXPECT_EQ(response, (Bytes{0x86, static_cast<uint8_t>(entry.first)}));
+    response.resize(kMaxPduSize);
+    response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+    // No event is counted for an exception; two messages; newest first: this request, the answer, the write
+    EXPECT_EQ(response, (Bytes{0x0C, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x80, entry.second, 0x80}))
+        << static_cast<int>(entry.first);
+  }
+  OddModel model;
+  Server server;
+  Bytes response(kMaxPduSize);
+  response.resize(server.ProcessPdu(model, Bytes{0x06, 0x00, 0x00, 0x00, 0x01}, response));
+  EXPECT_EQ(response, (Bytes{0x06, 0x00, 0x00, 0x00, 0x01}));
+  response.resize(kMaxPduSize);
+  response.resize(server.ProcessPdu(model, Bytes{0x0C}, response));
+  EXPECT_EQ(response, (Bytes{0x0C, 0x09, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x80, 0x40, 0x80}));
+}
+
+TEST_F(CoreServer, AFileReadHasToFitItsResponse) {
+  model.file.assign(200, 0x4242);
+  // 121 registers are answered with 244 of the 245 bytes a response may carry
+  const Bytes response = Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 121});
+  ASSERT_EQ(response.size(), 246U);
+  EXPECT_EQ(response[1], 244);
+  EXPECT_EQ(response[2], 243);
+  EXPECT_EQ(response[3], 0x06);
+  EXPECT_EQ(response[245], 0x42);
+  // One more register in a second group would make it 248
+  EXPECT_EQ(Request({0x14, 0x0E, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 121, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01}),
+            (Bytes{0x94, 0x03}));
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 126}), (Bytes{0x94, 0x03}));
+  EXPECT_EQ(Request({0x14, 0x07, 0x07, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01}), (Bytes{0x94, 0x03})) << "reference type";
+  EXPECT_EQ(Request({0x14, 0x08, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00}), (Bytes{0x94, 0x03})) << "byte count";
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 0x00, 0x00}), (Bytes{0x94, 0x03})) << "cut short";
+  // What the model refuses is passed on
+  EXPECT_EQ(Request({0x14, 0x07, 0x06, 0x00, 0x04, 0x00, 199, 0x00, 0x02}), (Bytes{0x94, 0x02}));
+}
+
+TEST_F(CoreServer, AFileWriteThatTheModelRefusesIsAnException) {
+  model.file.resize(10);
+  EXPECT_EQ(Request({0x15, 0x0B, 0x06, 0x00, 0x04, 0x00, 0x09, 0x00, 0x02, 0x11, 0x11, 0x22, 0x22}),
+            (Bytes{0x95, 0x02}));
+  // A request whose layout is wrong is refused before the model sees any of it, also when its first record is fine
+  model.writes = 0;
+  EXPECT_EQ(Request({0x15, 0x12, 0x06, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x11, 0x11,  //
+                     0x07, 0x00, 0x04, 0x00, 0x02, 0x00, 0x01, 0x22, 0x22}),
+            (Bytes{0x95, 0x03}));
+  EXPECT_EQ(model.writes, 0);
+  EXPECT_EQ(model.file[1], 0);
+}

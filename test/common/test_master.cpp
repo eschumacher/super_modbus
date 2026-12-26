@@ -8,6 +8,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include "../support/padded.hpp"
 #include "../support/test_support.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -386,9 +387,7 @@ TYPED_TEST(Master, AcceptsTheLargestRequests) {
   EXPECT_TRUE(this->master.WriteMultipleRegisters(kUnit, 0, registers));
   this->Reply({0x0F, 0x00, 0x00, 0x07, 0xB0});
   EXPECT_TRUE(this->master.WriteMultipleCoils(kUnit, 0, coils));
-  Bytes response{0x03, 250};
-  response.resize(252, 0x11);
-  this->Reply(response);
+  this->Reply(supermb::test::Padded({0x03, 250}, 252, 0x11));
   EXPECT_EQ(this->master.ReadHoldingRegisters(kUnit, 0xFF83, 125), std::vector<uint16_t>(125, 0x1111));
   EXPECT_EQ(this->Sent(0).pdu.size(), 252U);
 }
@@ -653,8 +652,7 @@ TYPED_TEST(Master, FileRecordRequestsUpToTheLargestPdu) {
   EXPECT_EQ(this->master.ReadFileRecord(kUnit, reads).status(), Status::kInvalidArgument);
 
   // Writing: a record of 122 registers makes a PDU of 253 bytes, the largest there is; 123 do not fit
-  Bytes request{0x15, 251, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 122};
-  request.resize(253, 0x00);
+  const Bytes request = supermb::test::Padded({0x15, 251, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 122}, 253, 0x00);
   this->Reply(request);
   const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint16_t>>> fits{{4, 7, std::vector<uint16_t>(122)}};
   EXPECT_TRUE(this->master.WriteFileRecord(kUnit, fits));

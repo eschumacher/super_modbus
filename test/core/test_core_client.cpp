@@ -2,6 +2,7 @@
 #include <functional>
 #include <gtest/gtest.h>
 #include <vector>
+#include "../support/padded.hpp"
 #include "super_modbus/core/core.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -126,10 +127,9 @@ TEST(CoreParsers, AWriteResponseRepeatsAsMuchOfTheRequestAsItsFunctionCodeSays) 
 
 TEST(CoreParsers, AFifoResponseHasToAddUp) {
   const auto fifo = [](uint16_t byte_count, uint16_t count, size_t registers) {
-    Bytes pdu{0x18, static_cast<uint8_t>(byte_count >> 8), static_cast<uint8_t>(byte_count & 0xFF),
-              static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count & 0xFF)};
-    pdu.resize(pdu.size() + 2 * registers, 0x11);
-    return pdu;
+    return supermb::test::Padded({0x18, static_cast<uint8_t>(byte_count >> 8), static_cast<uint8_t>(byte_count & 0xFF),
+                                  static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count & 0xFF)},
+                                 5 + 2 * registers, 0x11);
   };
   RegisterView registers;
   const Bytes full = fifo(64, 31, 31);  // the most a queue may hold. The registers are read where they lie.

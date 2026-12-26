@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../support/padded.hpp"
 #include "../support/test_support.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -421,8 +422,7 @@ TYPED_TEST(Slave, LargestRequestsAndResponses) {
   ASSERT_EQ(reply.pdu.size(), 252U);
   EXPECT_EQ(reply.pdu[251], 0x80);
 
-  Bytes write{0x10, 0x07, 0xD0, 0x00, 0x7B, 0xF6};
-  write.resize(6 + 246, 0x5A);
+  const Bytes write = supermb::test::Padded({0x10, 0x07, 0xD0, 0x00, 0x7B, 0xF6}, 6 + 246, 0x5A);
   ASSERT_TRUE(this->Deliver(write));
   EXPECT_EQ(this->Sent(2).pdu, (Bytes{0x10, 0x07, 0xD0, 0x00, 0x7B}));
   EXPECT_EQ(slave.GetHoldingRegister(2122), 0x5A5A);
@@ -711,8 +711,7 @@ TYPED_TEST(Slave, OverlappingRangesFormTheirUnionAndKeepTheirValues) {
   slave.AddHoldingRegisters({0, 10});
   ASSERT_TRUE(slave.SetHoldingRegister(7, 0x0707));
   slave.AddHoldingRegisters({5, 10});
-  Bytes expected{0x03, 0x1E};
-  expected.resize(32, 0x00);
+  Bytes expected = supermb::test::Padded({0x03, 0x1E}, 32, 0x00);
   expected[2 + 14] = 0x07;
   expected[2 + 15] = 0x07;
   EXPECT_EQ(slave.ProcessPdu(Bytes{0x03, 0x00, 0x00, 0x00, 0x0F}), expected);

@@ -4,6 +4,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "../support/padded.hpp"
 #include "super_modbus/core/core.hpp"
 
 using namespace supermb;        // NOLINT(google-build-using-namespace)
@@ -77,11 +78,10 @@ const std::vector<Bytes> &RequestPdus() {
         {0x17, 0x00, 0x03, 0x00, 0x06, 0x00, 0x0E, 0x00, 0x01, 0x02, 0x00, 0xFF},
         {0x18, 0x04, 0xDE},
         {0x41, 0x01, 0x02, 0x03},  // user-defined: length unknown to the library
-        {0x2B, 0x0E, 0x01, 0x00},  // MEI: likewise
+        {0x2B, 0x0E, 0x01, 0x00},  // Read Device Identification
+        {0x2B, 0x0D, 0x01, 0x02},  // another protocol in function code 43: likewise
     };
-    Bytes longest{0x10, 0x00, 0x00, 0x00, 0x7B, 0xF6};
-    longest.resize(6 + 0xF6, 0x3A);
-    list.push_back(longest);
+    list.push_back(supermb::test::Padded({0x10, 0x00, 0x00, 0x00, 0x7B, 0xF6}, 6 + 0xF6, 0x3A));  // the longest
     return list;
   }();
   return pdus;

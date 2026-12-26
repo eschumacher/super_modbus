@@ -90,6 +90,7 @@ bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, B
   size_t size = 0;
   switch (core::ServeAdu<Framing>(server, model, unit_id, decoder.Frame(), reply, size, accept_any_unit, &counters)) {
     case core::ServeResult::kIgnored:
+    case core::ServeResult::kDeferred:  // only a request function defers, and a slave has none
       return false;
     case core::ServeResult::kNoReply:
       return true;

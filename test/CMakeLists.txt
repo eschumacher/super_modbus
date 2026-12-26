@@ -25,6 +25,7 @@ add_executable(super_modbus_tests
     blocking/test_trace.cpp
     core/test_core_framing.cpp
     core/test_core_server.cpp
+    core/test_core_units.cpp
     core/test_core_client.cpp
     core/test_core_event_client.cpp
     blocking/test_facade_io.cpp

@@ -11,8 +11,10 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Three layers, each usable alone**: the core, the masters and slaves, and the transports are a directory, a header and a library target each (see [Three layers](#three-layers-use-as-much-as-you-need))
 - **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code; the TCP and UDP ones and the TCP server also run on an ESP32 (ESP-IDF)
-- **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.5 kB of flash and 720 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
+- **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.8 kB of flash and 744 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
 - **Ready-made TCP server**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter
+- **Several devices behind one address or on one line**: a server answers for any number of unit ids, each with data of its own, as a gateway, a data concentrator or a simulated plant has to
+- **A server that knows who is asking**: every request can be seen with the client that sent it before it is carried out, and be refused, ignored or answered later without keeping other clients waiting
 - **Made for links that fail**: a TCP transport that notices a dead peer and connects again by itself, RS-485 direction control on serial ports, and a trace of every frame with counters of what went wrong, on masters, slaves and the core alike
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
@@ -94,6 +96,34 @@ void on_receive(const uint8_t *bytes, size_t size) {
 ```
 
 On serial lines, also call `server.NotifyIdle(reply)` when nothing has arrived for a few milliseconds, so that a corrupted request cannot hold back the next one.
+
+One session can answer for several devices, each under its own unit id and with its own data:
+
+```cpp
+UnitTable<3> units;                          // room for three; no heap
+units.Add(1, pump);                          // a DataModel each
+units.Add(2, tank);
+ServerSession<RtuFraming> server(units);     // instead of (data, 1)
+```
+
+A request goes to the unit its frame names, and a serial broadcast to all of them. Implement `UnitMap` yourself to look units up some other way. Over TCP, where clients also write 0 or 255 for "the device at this address", those reach the unit if there is exactly one; with several, each answers to its own id only.
+
+To see every request before it is carried out, give the session a function. It is told the unit, the function code and the PDU, and decides what happens:
+
+```cpp
+RequestDecision OnRequest(void *context, const RequestInfo &request) {
+  if (!request.known) {                                        // no unit here has that id
+    return RequestDecision::Refuse(ExceptionCode::kGatewayPathUnavailable);
+  }
+  if (request.function_code == 0x06 && !writes_allowed) {
+    return RequestDecision::Refuse(ExceptionCode::kIllegalFunction);
+  }
+  return RequestDecision::Execute();                           // or Ignore(), or Later()
+}
+server.SetOnRequest(&OnRequest, context);
+```
+
+`Later()` sends nothing now: keep `request.Id()`, and when the answer is there, `server.EncodeReply(id, response_pdu, frame)` or `server.EncodeException(id, code, frame)` gives you the frame to send. Requests that arrive meanwhile are served as usual. That is what a gateway needs, which has to ask a device before it can answer. A session without a function serves as before, at the price of one comparison for each request.
 
 A client never waits either. You start requests, hand over what arrives and the time, and hear how each request ended, through a callback or by polling:
 
@@ -281,6 +311,50 @@ Everything happens inside `Poll()`, in your thread: it waits in the operating sy
 
 `examples/transports/example_tcp_server.cpp` is a complete program. The same server built on the core alone, with its own `poll()` loop, is `examples/core/example_core_tcp_server.cpp`; start from that one if you have your own event loop.
 
+**Several devices behind one address.** Give the server its units one by one, each a slave or a `core::DataModel` of your own:
+
+```cpp
+supermb::TcpServer server;
+server.AddUnit(pump);                 // a TcpSlave: under its own unit id
+server.AddUnit(2, tank_model);        // or a core::DataModel and the id it answers to
+```
+
+Each unit answers to its own id. A request for an id that no unit has is not answered, as on a serial line, unless the request function below decides otherwise. Units can be added and removed while clients are connected.
+
+**Who is asking.** Every client has a number that counts up from 1, and its address and port (`TcpClient`). `SetAccept()` and `SetOnDisconnect()` tell you who comes and who goes, and why. Inside a trace function and inside your data model, `server.CurrentClient()` says whose request is being served. `Disconnect(id)` ends a client's connection.
+
+**Deciding about a request.** `SetOnRequest(function)` is asked about every request before a unit sees it, with the client that sent it:
+
+```cpp
+supermb::core::RequestDecision OnRequest(void *context, const supermb::TcpRequest &request) {
+    using supermb::core::RequestDecision;
+    Log(request.client.address, request.unit_id, request.function_code);
+    if (request.function_code == 0x06 && !MayWrite(request.client.address)) {
+        return RequestDecision::Refuse(supermb::ExceptionCode::kIllegalFunction);
+    }
+    return RequestDecision::Execute();        // or Ignore(), or Later()
+}
+server.SetOnRequest(&OnRequest, context);
+```
+
+**Answering later.** With `Later()` nothing is sent now, and every other request is served meanwhile, those of the same client included. When the answer is there, `server.Reply(id, response_pdu)` or `server.ReplyException(id, code)` sends it under the transaction id of its request; `id` is what `request.Id()` gave. The server keeps no list of what it put off, and tells you with `false` that the client has left in the meantime.
+
+**Waking the server.** `Poll(supermb::kWaitForever)` waits until there is something to serve. `server.Wake()` ends that wait, from any thread and, on POSIX systems, from a signal handler: that is how a server without a time limit is stopped, and how a thread that has the answer to a request that was put off hands it over. Everything else of the server belongs to the thread that calls `Poll()`. For this, a server that listens holds one UDP socket on the loopback address, which `Close()` gives back.
+
+```cpp
+// The thread that serves                         // Any other thread
+while (running) {                                 queue.Push(id, answer);
+    server.Poll(supermb::kWaitForever);           server.Wake();
+    while (queue.Pop(id, answer)) {
+        server.Reply(id, answer);
+    }
+}
+```
+
+`examples/transports/example_tcp_units.cpp` shows units, clients and the request function at work.
+
+One more function exists for tools that test clients: `SetOnSend(function)` is shown every frame just before it goes out and may change it or keep it back, to stand in for a device that answers wrongly. A server that is meant to behave has no use for it.
+
 #### Staying connected over TCP
 
 A master that runs for months meets devices that restart and cables that are pulled. Two settings on `TcpTransport` deal with that:
@@ -329,7 +403,7 @@ const supermb::core::ClientCounters counters = master.Counters();
 // requests, ok, exceptions, timeouts, malformed, framing_errors, aborted, unexpected_frames, bad_frames
 ```
 
-`TracePrinter` belongs to the masters and slaves (`super_modbus/blocking/trace_printer.hpp`). `SetTrace()` takes any function `void(void *context, const core::TraceEvent &)`, so the bytes can go to your own log instead; it is a plain function pointer with a context, like the rest of the core, and needs no heap. A trace that is not set costs one comparison per frame, a counter one addition. A slave's `Counters()` are `requests`, `replies`, `exceptions`, `broadcasts`, `ignored` (frames for other units) and `bad_frames`.
+`TracePrinter` belongs to the masters and slaves (`super_modbus/blocking/trace_printer.hpp`). `SetTrace()` takes any function `void(void *context, const core::TraceEvent &)`, so the bytes can go to your own log instead; it is a plain function pointer with a context, like the rest of the core, and needs no heap. A trace that is not set costs one comparison per frame, a counter one addition. A slave's `Counters()` are `requests`, `replies`, `exceptions`, `broadcasts`, `ignored` (frames for other units) and `bad_frames`; a `ServerSession` and a `TcpServer` also count `deferred`, the requests their request function put off.
 
 `bad_frames` counts the times received bytes had to be dropped because no valid frame began with them: failed checksums, noise, frames cut short. On a master it is the number to watch for a bad cable or missing termination. On a slave that shares its line with other slaves it also counts their responses, which a slave cannot tell from noise.
 
@@ -520,6 +594,7 @@ make
 ./example_loopback                        # blocking master and slave in one process
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients (TcpServer)
+./example_tcp_units 5502                  # several units behind one port, and who is asking
 ./example_core_tcp_server 5502            # the same on the core alone, with its own poll() loop
 ./example_master tcp 127.0.0.1 5502       # master over TCP ...
 ./example_master rtu /dev/ttyUSB0 9600 1  # ... or over a serial port
@@ -529,7 +604,7 @@ make
 
 [`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and how to write a transport of your own. The blocking examples build wherever the transports do (Linux, macOS, Windows); `example_event_loop` and `example_core_tcp_server` run their own `poll()` loop and are built on Linux only. The examples are sorted by layer (`examples/core/`, `examples/blocking/`, `examples/transports/`); `tools/` holds the programs that the test scripts run against other Modbus software.
 
-`examples/platforms/` holds complete firmware projects, each with its own build and README: [`cortex-m`](examples/platforms/cortex-m/) is an RTU server on a Cortex-M3 without an operating system (6.5 kB of flash, 720 bytes of RAM, on the core alone), and [`esp32`](examples/platforms/esp32/) is an ESP-IDF project with a Modbus TCP server over Wi-Fi and an RTU server on the USB port. CI runs both in emulators.
+`examples/platforms/` holds complete firmware projects, each with its own build and README: [`cortex-m`](examples/platforms/cortex-m/) is an RTU server on a Cortex-M3 without an operating system (6.8 kB of flash, 744 bytes of RAM, on the core alone), and [`esp32`](examples/platforms/esp32/) is an ESP-IDF project with a Modbus TCP server over Wi-Fi and an RTU server on the USB port. CI runs both in emulators.
 
 ## Testing
 
@@ -541,7 +616,7 @@ The test suite has over 500 tests and runs in a few seconds:
 - `test/blocking/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
 - `test/blocking/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
 - `test/transports/test_os_transports.cpp`: the TCP, UDP and serial transports against real sockets and pseudo-terminals
-- `test/transports/test_tcp_server.cpp`: `TcpServer` with many clients at once, and with clients that misbehave
+- `test/transports/test_tcp_server.cpp`: `TcpServer` with many clients at once, with clients that misbehave, with several units, and with requests that are refused, answered later or woken for
 - `test/transports/test_threads.cpp`: what this file says about threads, with real threads; under ThreadSanitizer (a CI job) any access the rules do not cover fails the test
 - `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
 

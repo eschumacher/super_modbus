@@ -11,6 +11,7 @@ them against somebody else's reading of the specification, in both directions an
   4. example_master (RtuMaster)        ->  pymodbus RTU server, over a pseudo-terminal pair
   5. pymodbus RTU client               ->  testable_slave (RtuSlave), over a pseudo-terminal pair
   6. pymodbus TCP clients              ->  example_gateway  ->  testable_slave on the pseudo-terminal pair
+  7. pymodbus TCP client               ->  example_tcp_units (TcpServer with two units and a request function)
 
 Usage: test_interop_pymodbus.py [build_dir]      (default: build)
 Needs: pip install pymodbus==3.17.0 pyserial; socat for parts 4 and 5 (skipped with a notice if missing).
@@ -429,14 +430,59 @@ def pymodbus_through_the_gateway():
     with_serial_pair(body)
 
 
+def pymodbus_against_several_units():
+    print("\n7. pymodbus client against two units behind one port (example_tcp_units)")
+    port = free_port()
+    server = start(os.path.join(BUILD, "example_tcp_units"), str(port))
+    if not wait_for_port(port):
+        check("example_tcp_units started", False)
+        stop(server)
+        return
+    client = ModbusTcpClient("127.0.0.1", port=port, timeout=2)
+    check("units: connect", client.connect())
+    pump = client.read_holding_registers(0, count=2, device_id=1)
+    tank = client.read_holding_registers(0, count=2, device_id=2)
+    check("units: unit 1 answers with its own registers", not pump.isError() and pump.registers == [1, 1450],
+          repr(pump))
+    check("units: unit 2 answers with its own registers", not tank.isError() and tank.registers == [0, 620],
+          repr(tank))
+    response = client.write_register(1, 750, device_id=2)
+    check("units: a write to unit 2 is carried out", not response.isError(), repr(response))
+    pump = client.read_holding_registers(1, count=1, device_id=1)
+    tank = client.read_holding_registers(1, count=1, device_id=2)
+    check("units: ... by unit 2 and not by unit 1",
+          not pump.isError() and pump.registers == [1450] and not tank.isError() and tank.registers == [750])
+    for unit in (9, 0, 255):
+        response = client.read_holding_registers(0, count=1, device_id=unit)
+        check(f"units: unit {unit}, which is not there, gives exception 0x0A",
+              response.isError() and getattr(response, "exception_code", None) == 0x0A, repr(response))
+    # Two clients, each asking another unit, interleaved: each answer comes from the unit that was asked
+    clients = [socket.create_connection(("127.0.0.1", port), timeout=2) for _ in range(2)]
+    read = struct.pack(">BHH", 0x03, 1, 1)
+    for round_number in range(20):
+        for index, connection in enumerate(clients):
+            connection.sendall(mbap(round_number, index + 1, read))
+    expected = [1450, 750]
+    answers = [receive(connection, 11 * 20) for connection in clients]
+    check("units: two clients asking a unit each get that unit's answers",
+          answers == [b"".join(mbap(n, index + 1, struct.pack(">BBH", 0x03, 2, expected[index])) for n in range(20))
+                      for index in range(2)])
+    for connection in clients:
+        connection.close()
+    client.close()
+    stop(server)
+
+
 def main():
-    for program in ("example_master", "example_slave", "example_tcp_server", "example_gateway", "testable_slave"):
+    for program in ("example_master", "example_slave", "example_tcp_server", "example_tcp_units", "example_gateway",
+                    "testable_slave"):
         if not os.path.exists(os.path.join(BUILD, program)):
             print(f"{os.path.join(BUILD, program)} not found: build the examples first (cmake -DBUILD_EXAMPLES=ON)")
             return 2
     try:
         for part in (master_against_pymodbus_tcp, pymodbus_against_tcp_servers, raw_tcp_against_servers,
-                     master_against_pymodbus_rtu, pymodbus_against_rtu_slave, pymodbus_through_the_gateway):
+                     master_against_pymodbus_rtu, pymodbus_against_rtu_slave, pymodbus_through_the_gateway,
+                     pymodbus_against_several_units):
             try:
                 part()
             except (ModbusException, OSError, subprocess.SubprocessError) as error:

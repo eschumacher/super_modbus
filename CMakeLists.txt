@@ -191,7 +191,7 @@ if (BUILD_EXAMPLES)
 
     if (SUPER_MODBUS_HAS_TRANSPORTS)
         # examples/transports: complete programs on the library's own sockets and serial ports
-        set(SUPER_MODBUS_TRANSPORT_EXAMPLES example_master example_slave example_tcp_server)
+        set(SUPER_MODBUS_TRANSPORT_EXAMPLES example_master example_slave example_tcp_server example_tcp_units)
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND SUPER_MODBUS_TRANSPORT_EXAMPLES example_gateway)  # shows itself on a pseudo-terminal
         endif()

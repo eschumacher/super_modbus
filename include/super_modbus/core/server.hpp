@@ -526,15 +526,214 @@ class Server {
   uint8_t log_head_;
 };
 
+/**
+ * @brief One device that a server answers for: its data, and what function codes 11 and 12 report about it (the
+ *        communication event counter and log), which every device keeps for itself.
+ */
+class Unit {
+ public:
+  explicit Unit(DataModel &model, ByteOrder order = ByteOrder::BigEndian)
+      : model_(&model),
+        server_(order) {}
+
+  DataModel &Model() const { return *model_; }
+  Server &Protocol() { return server_; }
+
+ private:
+  template <size_t Capacity>
+  friend class UnitTable;
+  template <typename Framing>
+  friend class ServerSession;
+
+  Unit()
+      : model_(nullptr),
+        server_() {}
+
+  DataModel *model_;
+  Server server_;
+};
+
+/**
+ * @brief The devices behind one connection or on one serial line, by unit id: what a gateway, a data concentrator
+ *        or a simulated site answers for. UnitTable is one with room for a fixed number; implement your own to
+ *        look units up some other way.
+ */
+class UnitMap {
+ public:
+  /** @return The unit with this id, or null if no such unit is served here */
+  virtual Unit *Find(uint8_t unit_id) = 0;
+  /**
+   * @brief The units one after the other, in an order that does not change between calls.
+   * @return The unit at `index`, counted from 0, or null from the number of units on
+   */
+  virtual Unit *At(size_t index) = 0;
+
+ protected:
+  UnitMap() = default;
+  UnitMap(const UnitMap &) = default;
+  UnitMap &operator=(const UnitMap &) = default;
+  ~UnitMap() = default;
+};
+
+/**
+ * @brief A UnitMap with room for `Capacity` units, kept in the object itself:
+ *
+ *     UnitTable<3> units;
+ *     units.Add(1, pump);     // a DataModel each
+ *     units.Add(2, tank);
+ *     ServerSession<RtuFraming> session(units);
+ */
+template <size_t Capacity>
+class UnitTable final : public UnitMap {
+ public:
+  UnitTable()
+      : ids_(),
+        size_(0) {}
+
+  /**
+   * @brief Have requests for `unit_id` answered from `model`, which has to outlive the table.
+   * @return false if the table is full or already has a unit with this id
+   */
+  bool Add(uint8_t unit_id, DataModel &model, ByteOrder order = ByteOrder::BigEndian) {
+    if (size_ >= Capacity || Find(unit_id) != nullptr) {
+      return false;
+    }
+    ids_[size_] = unit_id;
+    units_[size_] = Unit(model, order);
+    ++size_;
+    return true;
+  }
+
+  /** @return false if there is no unit with this id */
+  bool Remove(uint8_t unit_id) {
+    for (size_t i = 0; i < size_; ++i) {
+      if (ids_[i] == unit_id) {
+        // The last one takes its place: a table has no order that anything depends on
+        --size_;
+        ids_[i] = ids_[size_];
+        units_[i] = units_[size_];
+        return true;
+      }
+    }
+    return false;
+  }
+
+  size_t size() const { return size_; }
+
+  Unit *Find(uint8_t unit_id) override {
+    for (size_t i = 0; i < size_; ++i) {
+      if (ids_[i] == unit_id) {
+        return &units_[i];
+      }
+    }
+    return nullptr;
+  }
+  Unit *At(size_t index) override { return index < size_ ? &units_[index] : nullptr; }
+
+ private:
+  Unit units_[Capacity];
+  uint8_t ids_[Capacity];
+  size_t size_;
+};
+
+/** @brief What tells a request from the others on its connection, and what a reply given later needs of it. */
+struct RequestId {
+  uint8_t unit_id;
+  uint16_t transaction_id; /**< Always 0 for RTU and ASCII */
+  uint8_t function_code;
+};
+
+/** @brief A request as a request function sees it, before anything is done with it. */
+struct RequestInfo {
+  uint8_t unit_id;         /**< As the client wrote it */
+  uint16_t transaction_id; /**< Always 0 for RTU and ASCII */
+  uint8_t function_code;   /**< The first byte of `pdu` */
+  ByteView pdu;            /**< The function code, then its data. Valid during the call only */
+  bool broadcast;          /**< Serial unit 0: carried out by every unit, and nobody answers */
+  bool known;              /**< A unit here answers to this id (for a broadcast: it is a write, which is carried out) */
+
+  /** @brief What to keep of a request that is answered later. */
+  RequestId Id() const {
+    const RequestId id = {unit_id, transaction_id, function_code};
+    return id;
+  }
+};
+
+/** @brief What a request function wants done with a request. */
+class RequestDecision {
+ public:
+  enum class Action : uint8_t { kExecute, kRefuse, kLater, kIgnore };
+
+  /** @brief Go on as if nobody had asked: the unit carries it out, or it is ignored if no unit here has that id. */
+  static RequestDecision Execute() { return RequestDecision(Action::kExecute, ExceptionCode::kNone); }
+  /** @brief Answer with this exception, whether or not a unit here has that id. kNone means Execute(). */
+  static RequestDecision Refuse(ExceptionCode code) {
+    return RequestDecision(code == ExceptionCode::kNone ? Action::kExecute : Action::kRefuse, code);
+  }
+  /**
+   * @brief Send nothing now: you answer it yourself when you can, with EncodeReply() or EncodeException() of the
+   *        session (TcpServer: Reply(), ReplyException()), from what RequestInfo::Id() gave you. Other requests are
+   *        served meanwhile. Keep a copy of the PDU if you need it: it is gone when the function returns.
+   */
+  static RequestDecision Later() { return RequestDecision(Action::kLater, ExceptionCode::kNone); }
+  /** @brief Do nothing and send nothing, as a device does with a request for another unit. */
+  static RequestDecision Ignore() { return RequestDecision(Action::kIgnore, ExceptionCode::kNone); }
+
+  Action action() const { return action_; }
+  ExceptionCode exception() const { return exception_; }
+
+ private:
+  RequestDecision(Action action, ExceptionCode exception)
+      : action_(action),
+        exception_(exception) {}
+
+  Action action_;
+  ExceptionCode exception_;
+};
+
+/**
+ * @brief Asked about every request that arrives in a valid frame, before a unit sees it: to log who asks what, to
+ *        refuse some requests, or to answer them later (a gateway that has to ask a device first).
+ *
+ * It runs inside the call that received the request, so it should not take long, and it must not call the session
+ * or server it belongs to. `context` is what was given with the function.
+ */
+typedef RequestDecision (*RequestFunction)(void *context, const RequestInfo &request);
+
 /** @brief What became of a frame offered to a server. */
 enum class ServeResult : uint8_t {
-  kIgnored, /**< Addressed to another unit, or a serial broadcast that is not a write */
-  kNoReply, /**< Serial broadcast write: executed, nothing to send */
-  kReply    /**< Executed, and a reply was written */
+  kIgnored,  /**< Addressed to a unit that is not here, or a serial broadcast that is not a write */
+  kNoReply,  /**< Serial broadcast write: executed, nothing to send */
+  kReply,    /**< Executed or refused, and a reply was written */
+  kDeferred, /**< Put off by the request function: nothing to send now */
 };
 
 /** @brief Unit id that, like 0, addresses "the device at the other end of this connection" over TCP and UDP. */
 constexpr uint8_t kMbapDirectUnitId = 0xFF;
+
+namespace detail {
+
+/** @brief Count a request that was carried out or refused, and frame its response unless it was a broadcast. */
+template <typename Framing>
+ServeResult FinishAdu(const Adu &request, bool broadcast, bool exception, size_t pdu_size, ByteSpan out,
+                      size_t &reply_size, ServerCounters &count) {
+  ++count.requests;
+  count.exceptions += exception ? 1 : 0;
+  if (broadcast) {
+    ++count.broadcasts;
+    return ServeResult::kNoReply;
+  }
+  reply_size =
+      Framing::Encode(Adu(request.unit_id, request.transaction_id, out.Skip(Framing::kPduOffset).First(pdu_size)), out);
+  count.replies += reply_size > 0 ? 1 : 0;
+  return reply_size > 0 ? ServeResult::kReply : ServeResult::kIgnored;
+}
+
+inline bool IsExceptionPdu(ByteSpan pdu, size_t size) {
+  return size > 0 && (pdu[0] & kExceptionFunctionCodeMask) != 0;
+}
+
+}  // namespace detail
 
 /**
  * @brief Address-filter one frame, execute it, and encode the reply into `out` (at least Framing::kMaxAduSize).
@@ -561,16 +760,84 @@ ServeResult ServeAdu(Server &server, DataModel &model, uint8_t unit_id, const Ad
   }
   const ByteSpan pdu = out.Skip(Framing::kPduOffset);
   const size_t pdu_size = server.ProcessPdu(model, request.pdu, pdu);
-  ++count.requests;
   // Read before the PDU is framed, which ASCII does in place
-  count.exceptions += pdu_size > 0 && (pdu[0] & kExceptionFunctionCodeMask) != 0 ? 1 : 0;
+  return detail::FinishAdu<Framing>(request, broadcast, detail::IsExceptionPdu(pdu, pdu_size), pdu_size, out,
+                                    reply_size, count);
+}
+
+/**
+ * @brief The same for several units: the request goes to the unit its frame names.
+ *
+ * A serial broadcast is executed by every unit. Over TCP and UDP, where a client may write 0 or 255 for "the device
+ * at this address", those two (and with `accept_any_unit` every id that no unit has) reach the unit if there is
+ * exactly one; with several, each unit answers to its own id only.
+ *
+ * @param on_request If given, asked about the request first; see RequestFunction
+ */
+template <typename Framing>
+ServeResult ServeAdu(UnitMap &units, const Adu &request, ByteSpan out, size_t &reply_size, bool accept_any_unit = false,
+                     ServerCounters *counters = nullptr, RequestFunction on_request = nullptr,
+                     void *context = nullptr) {
+  ServerCounters unused = ServerCounters();
+  ServerCounters &count = counters != nullptr ? *counters : unused;
+  reply_size = 0;
+  const bool direct = Framing::kHasTransactionId;
+  const bool broadcast = !direct && request.unit_id == 0;
+  const uint8_t function_code = request.pdu[0];
+  Unit *unit = nullptr;
+  bool known = false;
   if (broadcast) {
-    ++count.broadcasts;
-    return ServeResult::kNoReply;
+    known = IsBroadcastableWrite(static_cast<FunctionCode>(function_code)) && units.At(0) != nullptr;
+  } else {
+    unit = units.Find(request.unit_id);
+    if (unit == nullptr && direct &&
+        (accept_any_unit || request.unit_id == 0 || request.unit_id == kMbapDirectUnitId) && units.At(1) == nullptr) {
+      unit = units.At(0);
+    }
+    known = unit != nullptr;
   }
-  reply_size = Framing::Encode(Adu(request.unit_id, request.transaction_id, pdu.First(pdu_size)), out);
-  count.replies += reply_size > 0 ? 1 : 0;
-  return reply_size > 0 ? ServeResult::kReply : ServeResult::kIgnored;
+
+  ExceptionCode refusal = ExceptionCode::kNone;
+  if (on_request != nullptr) {
+    const RequestInfo info = {request.unit_id, request.transaction_id, function_code, request.pdu, broadcast, known};
+    const RequestDecision decision = on_request(context, info);
+    switch (decision.action()) {
+      case RequestDecision::Action::kIgnore:
+        ++count.ignored;
+        return ServeResult::kIgnored;
+      case RequestDecision::Action::kLater:
+        ++count.deferred;
+        return ServeResult::kDeferred;
+      case RequestDecision::Action::kRefuse:
+        refusal = decision.exception();
+        break;
+      case RequestDecision::Action::kExecute:
+        break;
+    }
+  }
+
+  const ByteSpan pdu = out.Skip(Framing::kPduOffset);
+  size_t pdu_size = 0;
+  bool exception = refusal != ExceptionCode::kNone;
+  if (exception) {
+    pdu_size = BuildException(function_code, refusal, pdu);
+  } else if (!known) {
+    ++count.ignored;
+    return ServeResult::kIgnored;
+  } else {
+    // A broadcast goes to every unit, anything else to the one that was found
+    size_t next = 0;
+    if (broadcast) {
+      unit = units.At(next++);
+    }
+    while (unit != nullptr) {
+      pdu_size = unit->Protocol().ProcessPdu(unit->Model(), request.pdu, pdu);
+      // Read before the PDU is framed, which ASCII does in place
+      exception = exception || detail::IsExceptionPdu(pdu, pdu_size);
+      unit = broadcast ? units.At(next++) : nullptr;
+    }
+  }
+  return detail::FinishAdu<Framing>(request, broadcast, exception, pdu_size, out, reply_size, count);
 }
 
 /**
@@ -585,20 +852,39 @@ ServeResult ServeAdu(Server &server, DataModel &model, uint8_t unit_id, const Ad
  *
  * On a serial line, also call NotifyIdle() when nothing has arrived for a few milliseconds, and send its reply the same
  * way: it lets the session recover from a corrupted request before the next one. Use one session per TCP connection;
- * sessions can share a DataModel.
+ * sessions can share a DataModel, or a UnitMap.
+ *
+ * To answer for several devices, give it a UnitMap instead of one data model and its unit id; see UnitTable.
  */
 template <typename Framing>
 class ServerSession {
  public:
   ServerSession(DataModel &model, uint8_t unit_id, ByteOrder order = ByteOrder::BigEndian)
-      : model_(model),
-        server_(order),
+      : own_(unit_id, Unit(model, order)),
+        units_(nullptr),
         decoder_(Direction::kRequest, order),
-        unit_id_(unit_id),
         accept_any_unit_(false),
-        counters_() {}
+        counters_(),
+        on_request_(nullptr),
+        on_request_context_(nullptr) {}
 
-  /** @brief TCP and UDP only: answer requests for every unit id, not just this one, 0 and 255. */
+  /**
+   * @brief Answer for the units of `units`, which has to outlive the session.
+   * @param order Byte order of the line; the same as the units were given
+   */
+  explicit ServerSession(UnitMap &units, ByteOrder order = ByteOrder::BigEndian)
+      : own_(0, Unit()),
+        units_(&units),
+        decoder_(Direction::kRequest, order),
+        accept_any_unit_(false),
+        counters_(),
+        on_request_(nullptr),
+        on_request_context_(nullptr) {}
+
+  /**
+   * @brief TCP and UDP only: answer requests for every unit id, not just this one, 0 and 255. With several units
+   *        it does nothing: each answers to its own id.
+   */
   void SetAcceptAnyUnitId(bool accept) { accept_any_unit_ = accept; }
 
   /**
@@ -606,6 +892,15 @@ class ServerSession {
    *        default, turns tracing off.
    */
   void SetTrace(TraceFunction function, void *context = nullptr) { tracer_.Set(function, context); }
+
+  /**
+   * @brief Have `function` asked about every request before it is carried out; see RequestFunction. A null
+   *        function, the default, has every request carried out.
+   */
+  void SetOnRequest(RequestFunction function, void *context = nullptr) {
+    on_request_ = function;
+    on_request_context_ = context;
+  }
 
   /** @brief What has been received so far, and what became of it. */
   ServerCounters Counters() const {
@@ -630,7 +925,7 @@ class ServerSession {
     bool found = decoder_.Next(in);
     tracer_.Received(before.First(before.size() - in.size()));
     while (found) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_, &counters_);
+      Serve(out, reply_size);
       if (reply_size != 0) {
         break;
       }
@@ -646,10 +941,39 @@ class ServerSession {
   size_t NotifyIdle(ByteSpan out) {
     size_t reply_size = 0;
     while (reply_size == 0 && decoder_.NotifyIdle()) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_, &counters_);
+      Serve(out, reply_size);
     }
     tracer_.Sent(ByteView(out.data(), reply_size));
     return reply_size;
+  }
+
+  /**
+   * @brief Encode the reply to a request that the request function put off with RequestDecision::Later().
+   * @param to What RequestInfo::Id() gave for the request
+   * @param pdu The response PDU: the function code, then its data
+   * @param out Buffer of at least Framing::kMaxAduSize bytes
+   * @return Size of the frame to send; 0 if there is nothing to send (a serial broadcast, a PDU that is empty or too
+   *         long)
+   */
+  size_t EncodeReply(const RequestId &to, ByteView pdu, ByteSpan out) {
+    if (!Framing::kHasTransactionId && to.unit_id == 0) {
+      return 0;
+    }
+    // Read before the PDU is framed, in case it lies in `out`
+    const bool exception = !pdu.empty() && (pdu[0] & kExceptionFunctionCodeMask) != 0;
+    const size_t size = Framing::Encode(Adu(to.unit_id, to.transaction_id, pdu), out);
+    if (size != 0) {
+      ++counters_.replies;
+      counters_.exceptions += exception ? 1 : 0;
+      tracer_.Sent(ByteView(out.data(), size));
+    }
+    return size;
+  }
+
+  /** @brief The same, for a request that turned out to fail: an exception response. */
+  size_t EncodeException(const RequestId &to, ExceptionCode code, ByteSpan out) {
+    uint8_t pdu[2];
+    return EncodeReply(to, ByteView(pdu, BuildException(to.function_code, code, ByteSpan(pdu, sizeof(pdu)))), out);
   }
 
   /** @brief The stream is not Modbus: close the connection. */
@@ -657,13 +981,33 @@ class ServerSession {
   void Reset() { decoder_.Reset(); }
 
  private:
-  DataModel &model_;
-  Server server_;
+  /** @brief The one unit of a session that was given a data model and a unit id. */
+  class OneUnit final : public UnitMap {
+   public:
+    OneUnit(uint8_t unit_id, const Unit &unit)
+        : unit_(unit),
+          id_(unit_id) {}
+    Unit *Find(uint8_t unit_id) override { return unit_id == id_ ? &unit_ : nullptr; }
+    Unit *At(size_t index) override { return index == 0 ? &unit_ : nullptr; }
+
+   private:
+    Unit unit_;
+    uint8_t id_;
+  };
+
+  void Serve(ByteSpan out, size_t &reply_size) {
+    ServeAdu<Framing>(units_ != nullptr ? *units_ : own_, decoder_.Frame(), out, reply_size, accept_any_unit_,
+                      &counters_, on_request_, on_request_context_);
+  }
+
+  OneUnit own_;
+  UnitMap *units_; /**< Null: `own_`. Not a pointer to it, so that a session can be copied */
   typename Framing::Decoder decoder_;
-  uint8_t unit_id_;
   bool accept_any_unit_;
   ServerCounters counters_;
   Tracer tracer_;
+  RequestFunction on_request_;
+  void *on_request_context_;
 };
 
 }  // namespace core

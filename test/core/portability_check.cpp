@@ -12,6 +12,45 @@ template class Client<AsciiFraming>;
 template class Client<MbapFraming>;
 template class Client<MbapFraming, 1>;
 
+template class UnitTable<1>;
+template class UnitTable<4>;
+
+/** @brief Asked about every request; does each of the things a request function can do. */
+inline RequestDecision AskAboutRequest(void * /*context*/, const RequestInfo &request) {
+  if (request.broadcast) {
+    return RequestDecision::Ignore();
+  }
+  if (!request.known) {
+    return RequestDecision::Refuse(ExceptionCode::kGatewayPathUnavailable);
+  }
+  return request.function_code == 0x03 ? RequestDecision::Later() : RequestDecision::Execute();
+}
+
+/** @brief Several units behind one session, with a request function and a reply given later. */
+template <typename Framing>
+size_t UseUnits(DataModel &first, DataModel &second) {
+  UnitTable<4> units;
+  (void)units.Add(1, first);
+  (void)units.Add(2, second);
+  (void)units.Remove(2);
+  ServerSession<Framing> session(units);
+  session.SetOnRequest(&AskAboutRequest);
+  uint8_t out[Framing::kMaxAduSize];
+  const uint8_t bytes[4] = {1, 3, 0, 0};
+  ByteView in(bytes, sizeof(bytes));
+  size_t sent = session.Process(in, out);
+  const RequestId to = {1, 0, 0x03};
+  sent += session.EncodeReply(to, ByteView(bytes + 1, 3), out);
+  sent += session.EncodeException(to, ExceptionCode::kServerDeviceBusy, out);
+  size_t reply_size = 0;
+  (void)ServeAdu<Framing>(units, Adu(1, 0, ByteView(bytes + 1, 3)), out, reply_size);
+  return sent + reply_size + units.size();
+}
+
+template size_t UseUnits<RtuFraming>(DataModel &, DataModel &);
+template size_t UseUnits<AsciiFraming>(DataModel &, DataModel &);
+template size_t UseUnits<MbapFraming>(DataModel &, DataModel &);
+
 // Everything that is not a member of a class template
 inline Status UseEventClient() {
   Client<RtuFraming> client;

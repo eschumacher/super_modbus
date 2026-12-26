@@ -11,6 +11,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -123,6 +124,12 @@ void PrepareSocket(OsSocket socket, bool tcp);
 
 /** @brief The port a socket is bound to; 0 if it cannot be told. */
 uint16_t LocalPort(OsSocket socket);
+
+/**
+ * @brief Turn TCP keepalive on (idle_s > 0) or off, as TcpTransport::SetKeepAlive() describes.
+ * @return false if the system refused what every system has to support
+ */
+bool SetKeepAlive(OsSocket socket, uint32_t idle_s, uint32_t interval_s, uint32_t probes);
 
 /** @brief The addresses a host and port stand for; freed with the object. */
 class Addresses {

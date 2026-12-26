@@ -104,6 +104,70 @@ void PrepareSocket(OsSocket socket, bool tcp) {
   }
 }
 
+namespace {
+
+bool SetOption(OsSocket socket, int level, int name, int value) {
+  return ::setsockopt(socket, level, name, reinterpret_cast<const char *>(&value), sizeof(value)) == 0;
+}
+
+}  // namespace
+
+bool SetKeepAlive(OsSocket socket, uint32_t idle_s, uint32_t interval_s, uint32_t probes) {
+  const bool on = idle_s != 0;
+  if (!SetOption(socket, SOL_SOCKET, SO_KEEPALIVE, on ? 1 : 0)) {
+    return false;
+  }
+  // Within what every system accepts
+  const int idle = static_cast<int>(std::min<uint32_t>(idle_s, 32767));
+  const int interval = static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(interval_s, 1), 32767));
+  const int count = static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(probes, 1), 127));
+  const int total_s = idle + interval * count;
+#if defined(_WIN32)
+  if (!on) {
+    return true;
+  }
+  tcp_keepalive settings{};
+  settings.onoff = 1;
+  settings.keepalivetime = static_cast<ULONG>(idle) * 1000;
+  settings.keepaliveinterval = static_cast<ULONG>(interval) * 1000;
+  DWORD returned = 0;
+  if (::WSAIoctl(socket, SIO_KEEPALIVE_VALS, &settings, sizeof(settings), nullptr, 0, &returned, nullptr, nullptr) !=
+      0) {
+    return false;
+  }
+#ifdef TCP_KEEPCNT
+  (void)SetOption(socket, IPPROTO_TCP, TCP_KEEPCNT, count);  // Windows 10 (1703) and later; 10 probes before that
+#endif
+  (void)total_s;
+  return true;
+#else
+  bool applied = true;
+#ifdef TCP_USER_TIMEOUT
+  // Linux: unacknowledged data ends the connection after the same time as unanswered probes; 0 is the default
+  applied = SetOption(socket, IPPROTO_TCP, TCP_USER_TIMEOUT, on ? total_s * 1000 : 0);
+#endif
+  if (!on) {
+    return applied;
+  }
+#if defined(TCP_KEEPIDLE)
+  applied = SetOption(socket, IPPROTO_TCP, TCP_KEEPIDLE, idle) && applied;
+#elif defined(TCP_KEEPALIVE)
+  applied = SetOption(socket, IPPROTO_TCP, TCP_KEEPALIVE, idle) && applied;  // the name of the idle time on macOS
+#endif
+#ifdef TCP_KEEPINTVL
+  applied = SetOption(socket, IPPROTO_TCP, TCP_KEEPINTVL, interval) && applied;
+#endif
+#ifdef TCP_KEEPCNT
+  applied = SetOption(socket, IPPROTO_TCP, TCP_KEEPCNT, count) && applied;
+#endif
+#ifdef TCP_RXT_CONNDROPTIME
+  (void)SetOption(socket, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, total_s);  // macOS: the same for unacknowledged data
+#endif
+  (void)total_s;
+  return applied;
+#endif
+}
+
 uint16_t LocalPort(OsSocket socket) {
   sockaddr_storage address{};
   OsSockLen size = sizeof(address);

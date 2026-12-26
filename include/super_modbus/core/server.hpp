@@ -7,6 +7,7 @@
 #include "device_id.hpp"
 #include "framing.hpp"
 #include "pdu.hpp"
+#include "trace.hpp"
 
 namespace supermb {
 namespace core {
@@ -542,24 +543,33 @@ constexpr uint8_t kMbapDirectUnitId = 0xFF;
  * broadcast, and units 0 and 255 mean this device, whatever its own id.
  *
  * @param accept_any_unit Answer every unit id (TCP and UDP only), as devices with a single data model commonly do
+ * @param counters If given, what became of the frame is counted there (all but `bad_frames`, which a decoder counts)
  */
 template <typename Framing>
 ServeResult ServeAdu(Server &server, DataModel &model, uint8_t unit_id, const Adu &request, ByteSpan out,
-                     size_t &reply_size, bool accept_any_unit = false) {
+                     size_t &reply_size, bool accept_any_unit = false, ServerCounters *counters = nullptr) {
+  ServerCounters unused = ServerCounters();
+  ServerCounters &count = counters != nullptr ? *counters : unused;
   reply_size = 0;
   const bool direct = Framing::kHasTransactionId;
   const bool broadcast = !direct && request.unit_id == 0;
   const bool addressed = request.unit_id == unit_id ||
                          (direct && (accept_any_unit || request.unit_id == 0 || request.unit_id == kMbapDirectUnitId));
   if (broadcast ? !IsBroadcastableWrite(static_cast<FunctionCode>(request.pdu[0])) : !addressed) {
+    ++count.ignored;
     return ServeResult::kIgnored;
   }
   const ByteSpan pdu = out.Skip(Framing::kPduOffset);
   const size_t pdu_size = server.ProcessPdu(model, request.pdu, pdu);
+  ++count.requests;
+  // Read before the PDU is framed, which ASCII does in place
+  count.exceptions += pdu_size > 0 && (pdu[0] & kExceptionFunctionCodeMask) != 0 ? 1 : 0;
   if (broadcast) {
+    ++count.broadcasts;
     return ServeResult::kNoReply;
   }
   reply_size = Framing::Encode(Adu(request.unit_id, request.transaction_id, pdu.First(pdu_size)), out);
+  count.replies += reply_size > 0 ? 1 : 0;
   return reply_size > 0 ? ServeResult::kReply : ServeResult::kIgnored;
 }
 
@@ -585,10 +595,28 @@ class ServerSession {
         server_(order),
         decoder_(Direction::kRequest, order),
         unit_id_(unit_id),
-        accept_any_unit_(false) {}
+        accept_any_unit_(false),
+        counters_() {}
 
   /** @brief TCP and UDP only: answer requests for every unit id, not just this one, 0 and 255. */
   void SetAcceptAnyUnitId(bool accept) { accept_any_unit_ = accept; }
+
+  /**
+   * @brief Have `function` told all bytes that Process() is given and every reply it encodes. A null function, the
+   *        default, turns tracing off.
+   */
+  void SetTrace(TraceFunction function, void *context = nullptr) { tracer_.Set(function, context); }
+
+  /** @brief What has been received so far, and what became of it. */
+  ServerCounters Counters() const {
+    ServerCounters counters = counters_;
+    counters.bad_frames = decoder_.Errors();
+    return counters;
+  }
+  void ResetCounters() {
+    counters_ = ServerCounters();
+    decoder_.ResetErrors();
+  }
 
   /**
    * @brief Consume received bytes up to and including the next request that needs a reply.
@@ -598,9 +626,19 @@ class ServerSession {
    */
   size_t Process(ByteView &in, ByteSpan out) {
     size_t reply_size = 0;
-    while (reply_size == 0 && decoder_.Next(in)) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_);
+    const ByteView before = in;
+    bool found = decoder_.Next(in);
+    tracer_.Received(before.First(before.size() - in.size()));
+    while (found) {
+      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_, &counters_);
+      if (reply_size != 0) {
+        break;
+      }
+      const ByteView rest = in;
+      found = decoder_.Next(in);
+      tracer_.Received(rest.First(rest.size() - in.size()));
     }
+    tracer_.Sent(ByteView(out.data(), reply_size));
     return reply_size;
   }
 
@@ -608,8 +646,9 @@ class ServerSession {
   size_t NotifyIdle(ByteSpan out) {
     size_t reply_size = 0;
     while (reply_size == 0 && decoder_.NotifyIdle()) {
-      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_);
+      ServeAdu<Framing>(server_, model_, unit_id_, decoder_.Frame(), out, reply_size, accept_any_unit_, &counters_);
     }
+    tracer_.Sent(ByteView(out.data(), reply_size));
     return reply_size;
   }
 
@@ -623,6 +662,8 @@ class ServerSession {
   typename Framing::Decoder decoder_;
   uint8_t unit_id_;
   bool accept_any_unit_;
+  ServerCounters counters_;
+  Tracer tracer_;
 };
 
 }  // namespace core

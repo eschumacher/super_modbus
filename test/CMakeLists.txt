@@ -22,6 +22,7 @@ add_executable(super_modbus_tests
     common/test_crc16.cpp
     common/test_master.cpp
     common/test_slave.cpp
+    common/test_trace.cpp
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_client.cpp
@@ -59,6 +60,8 @@ target_link_libraries(super_modbus_tests PRIVATE
 if (SUPER_MODBUS_HAS_TRANSPORTS)
     find_package(Threads REQUIRED)
     target_sources(super_modbus_tests PRIVATE transport/test_os_transports.cpp)
+    # For the internal header with the RS-485 switching sequence, which is tested against a recorded line
+    target_include_directories(super_modbus_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/transport)
     target_link_libraries(super_modbus_tests PRIVATE ${PROJECT_NAME}-transports Threads::Threads)
 endif()
 

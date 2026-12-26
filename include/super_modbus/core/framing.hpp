@@ -70,7 +70,8 @@ struct RtuFraming {
     explicit Decoder(Direction direction, ByteOrder order = ByteOrder::BigEndian)
         : direction_(direction),
           order_(order),
-          buffer_() {
+          buffer_(),
+          errors_(0) {
       Reset();
     }
 
@@ -86,6 +87,7 @@ struct RtuFraming {
         size_ += chunk.size();
         in = in.Skip(chunk.size());
       }
+      dropping_ = false;
       return true;
     }
 
@@ -100,10 +102,12 @@ struct RtuFraming {
       Remove(frame_size_);
       while (!Scan()) {
         if (size_ == 0) {
+          dropping_ = false;
           return false;
         }
-        Remove(1);
+        Drop();
       }
+      dropping_ = false;
       return true;
     }
 
@@ -114,10 +118,19 @@ struct RtuFraming {
     /** @brief Whether the stream is unrecoverable. Never true for RTU, which can always resynchronise. */
     static bool Failed() { return false; }
 
+    /**
+     * @brief Times bytes had to be dropped because no valid frame began with them: a failed CRC, noise, a frame cut
+     *        short. Bytes dropped one after the other, until a frame is found again, count once.
+     */
+    uint32_t Errors() const { return errors_; }
+    void ResetErrors() { errors_ = 0; }
+
+    /** @brief Forget what was received. Errors() is kept. */
     void Reset() {
       size_ = 0;
       frame_size_ = 0;
       wanted_ = kMinFrameSize;
+      dropping_ = false;
       RestartCrc();
     }
 
@@ -176,9 +189,18 @@ struct RtuFraming {
             return true;
           }
         }
-        Remove(1);
+        Drop();
       }
       return false;
+    }
+
+    /** @brief Give up on the first byte: no frame starts there. */
+    void Drop() {
+      if (!dropping_) {
+        dropping_ = true;
+        ++errors_;
+      }
+      Remove(1);
     }
 
     Direction direction_;
@@ -189,6 +211,8 @@ struct RtuFraming {
     size_t wanted_;
     uint16_t crc_;
     size_t crc_size_;
+    uint32_t errors_;
+    bool dropping_;  // bytes are being dropped in search of a frame: one error, however many bytes it takes
   };
 };
 
@@ -221,7 +245,8 @@ struct AsciiFraming {
   class Decoder {
    public:
     explicit Decoder(Direction /*direction*/, ByteOrder /*order*/ = ByteOrder::BigEndian)
-        : buffer_() {
+        : buffer_(),
+          errors_(0) {
       Reset();
     }
 
@@ -239,6 +264,7 @@ struct AsciiFraming {
 
     /** @brief Optional: report that the inter-character timeout expired, discarding any partial frame. */
     bool NotifyIdle() {
+      errors_ += state_ != State::kIdle ? 1 : 0;
       Reset();
       return false;
     }
@@ -247,6 +273,11 @@ struct AsciiFraming {
     static size_t BytesWanted() { return 1; }
     static bool Failed() { return false; }
 
+    /** @brief Frames that were begun and dropped: a failed LRC, a character that is no hex digit, a frame cut short. */
+    uint32_t Errors() const { return errors_; }
+    void ResetErrors() { errors_ = 0; }
+
+    /** @brief Forget what was received. Errors() is kept. */
     void Reset() {
       state_ = State::kIdle;
       digits_ = 0;
@@ -257,6 +288,7 @@ struct AsciiFraming {
 
     bool Accept(uint8_t byte) {
       if (byte == ':') {
+        errors_ += state_ != State::kIdle ? 1 : 0;  // the frame before this one was never finished
         state_ = State::kBody;
         digits_ = 0;
         return false;
@@ -264,7 +296,10 @@ struct AsciiFraming {
       if (state_ == State::kLineFeed) {
         state_ = State::kIdle;
         // unit id + function code + LRC at least, and the sum over everything including the LRC is zero
-        return byte == '\n' && digits_ >= 6 && digits_ % 2 == 0 && Lrc8(ByteView(buffer_, digits_ / 2)) == 0;
+        const bool valid =
+            byte == '\n' && digits_ >= 6 && digits_ % 2 == 0 && Lrc8(ByteView(buffer_, digits_ / 2)) == 0;
+        errors_ += valid ? 0 : 1;
+        return valid;
       }
       if (state_ == State::kBody) {
         const int nibble = ParseHex(byte);
@@ -272,6 +307,7 @@ struct AsciiFraming {
           state_ = State::kLineFeed;
         } else if (nibble < 0 || digits_ == 2 * sizeof(buffer_)) {
           state_ = State::kIdle;
+          ++errors_;
         } else {
           uint8_t &target = buffer_[digits_ / 2];
           target = static_cast<uint8_t>(digits_ % 2 == 0 ? nibble << 4 : target | nibble);
@@ -293,6 +329,7 @@ struct AsciiFraming {
 
     uint8_t buffer_[kMaxPduSize + 2];  // unit id, PDU, LRC
     size_t digits_;
+    uint32_t errors_;
     State state_;
   };
 
@@ -328,7 +365,8 @@ struct MbapFraming {
   class Decoder {
    public:
     explicit Decoder(Direction /*direction*/, ByteOrder /*order*/ = ByteOrder::BigEndian)
-        : buffer_() {
+        : buffer_(),
+          errors_(0) {
       Reset();
     }
 
@@ -352,6 +390,7 @@ struct MbapFraming {
         const uint16_t length = LoadU16(buffer_ + 4, ByteOrder::BigEndian);
         if (protocol != 0 || length < 2 || length > kMaxPduSize + 1) {
           failed_ = true;
+          ++errors_;
           return false;
         }
         total_ = static_cast<size_t>(length) + 6;
@@ -381,6 +420,11 @@ struct MbapFraming {
     /** @brief A header was invalid, so frame boundaries are lost: close the TCP connection, or Reset(). */
     bool Failed() const { return failed_; }
 
+    /** @brief Headers that were invalid. A datagram cut short (UDP) is dropped without counting. */
+    uint32_t Errors() const { return errors_; }
+    void ResetErrors() { errors_ = 0; }
+
+    /** @brief Forget what was received. Errors() is kept. */
     void Reset() {
       failed_ = false;
       Restart();
@@ -397,6 +441,7 @@ struct MbapFraming {
     uint8_t buffer_[kMaxAduSize];
     size_t size_;
     size_t total_;
+    uint32_t errors_;
     bool failed_;
   };
 };

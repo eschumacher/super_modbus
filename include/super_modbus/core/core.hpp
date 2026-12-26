@@ -16,3 +16,4 @@
 #include "pdu.hpp"
 #include "server.hpp"
 #include "status.hpp"
+#include "trace.hpp"

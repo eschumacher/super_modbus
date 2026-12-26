@@ -8,6 +8,19 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **Tracing and counters**, for finding out what a link is doing. `SetTrace(function, context)` on `core::Client`,
+  `core::ServerSession`, the masters and the slaves reports every frame sent and all bytes received to a function
+  of yours; `TracePrinter` (`common/trace_printer.hpp`) is one that prints them, a line per frame. `Counters()`
+  says how requests ended (`core::ClientCounters`: ok, exceptions, timeouts, malformed, ...) and what a server did
+  with what it received (`core::ServerCounters`), including `bad_frames`: the times bytes were dropped as no valid
+  frame, which the decoders now count (`Decoder::Errors()`). No heap, and no cost to speak of when unused.
+- **`TcpTransport::SetAutoReconnect()`, `Reconnect()`, `SetKeepAlive()` and `Connects()`**: a master on a
+  `TcpTransport` can recover by itself when a device restarts, and notices a peer that has gone without closing the
+  connection. Reconnecting happens inside the next write and never waits between attempts. A transport made by
+  `Connect()` remembers where to, also when the connection could not be made.
+- **RS-485 direction control**: `SerialTransport::SetRs485()` with `Rs485Mode::kDriver` (the kernel's RS-485 mode on
+  Linux, the driver's RTS toggle on Windows) or `Rs485Mode::kRts` (the transport sets RTS around each write), with
+  polarity and delays. Tested against a recorded line and at the level of system calls, not yet on a transceiver.
 - **`super-modbus-transports`**: an optional library with `TcpTransport`, `TcpListener`, `UdpTransport` (client and
   server) and `SerialTransport` for Linux, macOS and Windows, installed with the rest
   (`super-modbus::super-modbus-transports`). They wait in the operating system, never sleep, set `TCP_NODELAY`, and
@@ -44,6 +57,11 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Changed
 
+- `core::ServeAdu()` takes an optional `ServerCounters *` as its last argument
+- **Breaking:** `MasterBase` has three more pure virtual functions (`SetTrace()`, `Counters()`, `ResetCounters()`).
+  `BasicMaster` implements them; only a master class of your own derived from `MasterBase` has to
+- A `TcpTransport` that has been moved from, or whose `Connect()` failed, is still closed, but one whose `Connect()`
+  failed can now be connected later with `Reconnect()`
 - **Breaking: transports wait, the library no longer sleeps.** `ByteTransport` is now
   `int Read(core::ByteSpan buffer, uint32_t timeout_ms)`, `int Write(core::ByteView data)` and an optional
   `Flush()`. `Read()` waits up to `timeout_ms` for the first byte (0 = do not wait, `kWaitForever` = no limit) and

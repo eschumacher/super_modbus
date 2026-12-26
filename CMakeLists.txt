@@ -50,6 +50,7 @@ add_library(${PROJECT_NAME}-lib
     src/common/master_base.cpp
     src/common/register_bank.cpp
     src/common/slave_base.cpp
+    src/common/trace_printer.cpp
     src/transport/polling_transport.cpp
 )
 

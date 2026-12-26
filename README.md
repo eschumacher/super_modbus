@@ -10,6 +10,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code
+- **Made for links that fail**: a TCP transport that notices a dead peer and connects again by itself, RS-485 direction control on serial ports, and a trace of every frame with counters of what went wrong, on masters, slaves and the core alike
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
 - **Modbus TCP Support**: Full TCP frame encoding/decoding with MBAP header support
 - **Modbus ASCII Support**: ASCII hex framing with LRC (same PDU as RTU)
@@ -20,7 +21,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
 - **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
-- **Tested from several sides**: close to 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows, macOS and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
+- **Tested from several sides**: over 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows, macOS and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
 
 ## Architecture
 
@@ -233,6 +234,60 @@ All of them wait for bytes in the operating system (`poll`, `select`, serial por
 
 For many TCP clients at once, either give each connection a thread and a `TcpTransport`, or use the core's `ServerSession` in one event loop (`examples/example_tcp_server.cpp`).
 
+#### Staying connected over TCP
+
+A master that runs for months meets devices that restart and cables that are pulled. Two settings on `TcpTransport` deal with that:
+
+```cpp
+auto tcp = supermb::TcpTransport::Connect("plc.example", 502, 3000);
+tcp.SetKeepAlive(10, 5, 3);       // probe a silent peer after 10 s, every 5 s, and give up after 3 probes
+tcp.SetAutoReconnect(true, 1000); // connect again when the connection is lost; after a failure, not before 1000 ms
+supermb::TcpMaster master(tcp);   // also if the device is not there yet: requests fail until it is
+```
+
+- **`SetAutoReconnect`**: the request during which the connection is lost reports `kTransportError`; the next one connects again first, inside its `Write()`, for at most the connect timeout. After an attempt that fails, requests fail at once until the retry interval is over, so a loop that polls quickly neither stalls nor floods a device that is starting up. Nothing sleeps or runs in the background. `Reconnect()` does the same when you ask for it, and `Connects()` counts the connections made.
+- **`SetKeepAlive`**: without it a peer that vanishes without closing the connection (power loss, a pulled cable) is not noticed for many minutes: every request simply times out, and the transport never reconnects. With it the operating system probes an idle connection and gives it up when the probes go unanswered. On Linux the same limit applies to requests that are never acknowledged, which was measured here: with the packets to a device dropped, a master with `SetKeepAlive(2, 1, 2)` was told the connection was lost after 4.4 s, and one without it was still collecting timeouts after 12 s. macOS and Windows are given the same settings but apply their own limit to unacknowledged data; if that is too slow for you there, call `Reconnect()` after a few `kTimeout` results in a row.
+
+Both also work on the connections a `TcpListener` accepts, where keepalive frees the connections of clients that have gone.
+
+#### RS-485
+
+On an RS-485 line somebody has to switch the transceiver to sending for each frame and back. USB adapters do that themselves and need nothing. Where the port's RTS line is wired to the transceiver, as on many embedded boards, tell the transport:
+
+```cpp
+supermb::SerialTransport port("/dev/ttyS1", 19200);
+supermb::Rs485Settings rs485;
+rs485.mode = supermb::Rs485Mode::kDriver;   // the serial driver switches: exact, where the port supports it
+// rs485.mode = supermb::Rs485Mode::kRts;   // or: the transport sets RTS around each write, on any port with RTS
+// rs485.rts_high_to_send = false;          // for hardware that is wired the other way round
+// rs485.delay_before_send_ms = 1;          // time for the transmitter to turn on, and to stay on at the end
+if (!port.SetRs485(rs485)) { /* this port cannot do that */ }
+```
+
+`kDriver` uses the kernel's RS-485 mode on Linux and the driver's RTS toggle on Windows; the driver knows when the last bit has left and switches back exactly then. `kRts` works wherever there is an RTS line, macOS included, but can only be as exact as the system's report that everything was sent: if the first bytes of fast devices' replies go missing, switch to `kDriver` or a self-switching adapter. `SetRs485()` returns false, and changes nothing, if the port cannot do what is asked.
+
+This has been checked as far as it can be without the hardware: the order of events against a recorded line in the tests, and the system calls a Linux port receives. It has not yet driven a real transceiver.
+
+### Seeing what happens on the line
+
+When a device does not answer the way it should, the first questions are what was sent, what came back, and how often it goes wrong. Masters, slaves and the core's `Client` and `ServerSession` all answer them the same way:
+
+```cpp
+#include "super_modbus/common/trace_printer.hpp"
+
+supermb::TracePrinter printer(stderr);                       // TracePrinter::Format::kText for Modbus ASCII
+master.SetTrace(&supermb::TracePrinter::Trace, &printer);    // slave.SetTrace(...) likewise
+//      0.000 TX 01 03 00 00 00 02 C4 0B
+//      0.004 RX 01 03 04 00 0A 00 0B 5A 3C
+
+const supermb::core::ClientCounters counters = master.Counters();
+// requests, ok, exceptions, timeouts, malformed, framing_errors, aborted, unexpected_frames, bad_frames
+```
+
+`SetTrace()` takes any function `void(void *context, const core::TraceEvent &)`, so the bytes can go to your own log instead; it is a plain function pointer with a context, like the rest of the core, and needs no heap. A trace that is not set costs one comparison per frame, a counter one addition. A slave's `Counters()` are `requests`, `replies`, `exceptions`, `broadcasts`, `ignored` (frames for other units) and `bad_frames`.
+
+`bad_frames` counts the times received bytes had to be dropped because no valid frame began with them: failed checksums, noise, frames cut short. On a master it is the number to watch for a bad cable or missing termination. On a slave that shares its line with other slaves it also counts their responses, which a slave cannot tell from noise.
+
 ### Implementing Custom Transport
 
 For anything else (an RTOS, a vendor's UART driver, TLS, a radio, a test double), implement the `ByteTransport` interface. A transport is two functions (three if it buffers what it writes):
@@ -416,7 +471,7 @@ make
 
 ### Unit Tests
 
-The test suite has close to 500 tests and runs in a few seconds:
+The test suite has over 500 tests and runs in a few seconds:
 
 - `test/core/`: the portable core (framing, client, server), including bytes arriving one at a time, noise, and resynchronisation. These tests reach 98.9% of the core's branches; what is left are checks that no caller can fail. CI fails below 97%.
 - `test/common/test_master.cpp` and `test_slave.cpp`: every master function and every request a slave can receive, written once and run against RTU, ASCII and TCP. The requests and responses are the examples from the Modbus specification.
@@ -679,7 +734,9 @@ sudo usermod -a -G dialout $USER
 
 - **No Response**: Check baud rate, parity, stop bits match exactly
 - **Timeout**: Increase timeout in your application or Modbus Poll settings
-- **CRC Errors**: Verify serial port settings match exactly on both sides
+- **CRC Errors**: Verify serial port settings match exactly on both sides. `master.Counters().bad_frames` counts them, and `master.SetTrace()` shows the bytes (see "Seeing what happens on the line")
+- **Nothing is received on RS-485, or only the first frame**: the transceiver may not be switched to sending and back; see "RS-485"
+- **Every request times out after a device restarted**: see "Staying connected over TCP"
 - **Wrong Slave ID**: Ensure Modbus Poll slave ID matches your slave configuration
 
 ## Code Coverage

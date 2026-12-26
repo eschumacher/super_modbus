@@ -17,6 +17,12 @@ if [ -z "$STAGED_FILES" ]; then
   exit 0
 fi
 
+# Only with the version the repository is formatted with: another one would change files that are fine
+. "$(git rev-parse --show-toplevel)/.githooks/clang-format-version.sh"
+if ! clang_format_is_the_right_one; then
+  exit 0
+fi
+
 FORMATTED_FILES=()
 
 # Format all staged C++ files

@@ -1,12 +1,18 @@
 name: Release
 
 # Runs when a version tag is pushed:
-#   git tag v0.2.0 && git push origin v0.2.0
+#   git tag v0.3.0 && git push origin v0.3.0
 # It checks that the tag, CMakeLists.txt and CHANGELOG.md agree, builds and tests, creates the GitHub release with
 # that version's changelog section as its notes, and publishes the API documentation to GitHub Pages.
 #
-# The documentation job needs GitHub Pages to be enabled for the repository, with "GitHub Actions" as its source
-# (Settings > Pages). Without that the release is still created; only the documentation job fails.
+# The documentation job needs two settings of the repository. Without them the release is still created; only the
+# documentation job fails.
+# - GitHub Pages enabled, with "GitHub Actions" as its source (Settings > Pages)
+# - The environment "github-pages" has to allow deployments from version tags: it allows the default branch only
+#   until a tag rule "v*" is added (Settings > Environments > github-pages > Deployment branches and tags)
+#
+# Do not create the release by hand with a new tag on github.com: that pushes the tag too, and this workflow then
+# fails because the release exists already.
 
 on:
   push:

@@ -19,9 +19,9 @@ jobs:
 
     - name: Install clang-format
       run: |
-        # Pinned, because clang-format versions format the same code differently. Use the same one locally:
-        # pipx install clang-format==21.1.8
-        pipx install clang-format==21.1.8
+        # Pinned in .clang-format-version, because clang-format versions format the same code differently. The git
+        # hooks use that file too. Use the same one locally: pipx install clang-format==$(cat .clang-format-version)
+        pipx install "clang-format==$(cat .clang-format-version)"
         clang-format --version
 
     - name: Check code formatting

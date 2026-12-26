@@ -1,2 +1,7 @@
 # Inputs for the fuzz targets: bytes, whatever they look like
 fuzz/corpus/** binary
+
+# Shell scripts and the git hooks run in bash, on Windows too, where a checkout with CRLF line ends would break them
+*.sh text eol=lf
+.githooks/* text eol=lf
+.clang-format-version text eol=lf

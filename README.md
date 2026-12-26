@@ -883,7 +883,7 @@ Version 0.2 changes the API in a few places:
 2. Create a feature branch
 3. Make your changes
 4. Ensure all tests pass: `cd build && ctest`
-5. Run code formatting: `clang-format -i <files>`. CI checks with clang-format 21.1.8, and other versions format some code differently; `pipx install clang-format==21.1.8` gets you the same one.
+5. Run code formatting: `clang-format -i <files>`. CI checks with clang-format 21.1.8 (the version in `.clang-format-version`), and other versions format some code differently; `pipx install clang-format==21.1.8` or `python -m pip install clang-format==21.1.8` gets you the same one.
 6. Submit a pull request
 
 ### Git Hooks (Recommended)
@@ -894,16 +894,12 @@ The repository includes git hooks to automatically check code formatting before 
 ./scripts/setup-git-hooks.sh
 ```
 
-This will install:
+It makes git run the hooks in `.githooks` (`git config core.hooksPath .githooks`):
 
-- **pre-commit hook**: Checks formatting before each commit
-- **pre-push hook**: Checks formatting before each push
+- **pre-commit hook**: formats the staged C++ files and stages them again
+- **pre-push hook**: refuses a push with C++ files that are not formatted, in the commits the remote does not have yet
 
-The hooks will automatically prevent commits/pushes if code is not properly formatted. To format all staged files:
-
-```bash
-git diff --cached --name-only --diff-filter=ACM | grep -E '\.(cpp|hpp|h)$' | xargs clang-format -i && git add -u
-```
+Both do so only with the clang-format version the repository is formatted with. With another version, or none, they say so and leave the check to CI, because another version would complain about, or change, files that are fine. If a hook reports the wrong version although you installed the right one, the old one comes first on your `PATH` (`where clang-format` on Windows, `which -a clang-format` elsewhere).
 
 To bypass hooks (not recommended):
 
@@ -916,10 +912,10 @@ git push --no-verify
 
 Changes are recorded in [CHANGELOG.md](CHANGELOG.md). To release the version that `CMakeLists.txt` names:
 
-1. Move the "Unreleased" entries of `CHANGELOG.md` under a `## [x.y.z] - date` heading. `scripts/check_version.sh` checks that the two files agree, and CI runs it.
-2. Tag the commit and push the tag: `git tag vx.y.z && git push origin vx.y.z`.
+1. Give the version's section of `CHANGELOG.md` its date: `## [x.y.z] - date`. `scripts/check_version.sh` checks that the version is the same everywhere, and CI runs it.
+2. Tag that commit on `main` and push the tag, not a release made on github.com: `git tag vx.y.z && git push origin vx.y.z`.
 
-The tag starts `.github/workflows/release.yml`, which checks the tag against both files, builds and tests, creates the GitHub release with that changelog section as its notes, and publishes the API documentation to GitHub Pages. Publishing needs Pages to be enabled once, with "GitHub Actions" as the source (Settings > Pages). `scripts/build_docs.sh` generates the same documentation locally into `docs/html`.
+The tag starts `.github/workflows/release.yml`, which checks the tag against both files, builds and tests, creates the GitHub release with that changelog section as its notes, and publishes the API documentation to GitHub Pages. Publishing needs two settings once: Pages enabled with "GitHub Actions" as the source (Settings > Pages), and a tag rule `v*` under "Deployment branches and tags" of the environment `github-pages` (Settings > Environments), which otherwise allows the default branch only. `scripts/build_docs.sh` generates the same documentation locally into `docs/html`.
 
 ## License
 

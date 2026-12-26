@@ -47,7 +47,7 @@ inline uint32_t Remaining(uint32_t start_ms, uint32_t timeout_ms) {
  */
 template <typename Framing>
 bool ReadFrame(typename Framing::Decoder &decoder, ByteTransport &transport, uint32_t timeout_ms,
-               const uint32_t *start_wait_ms = nullptr) {
+               const uint32_t *start_wait_ms = nullptr, const core::Tracer &tracer = core::Tracer()) {
   std::array<uint8_t, Framing::kMaxAduSize> buffer{};
   bool waiting_for_start = start_wait_ms != nullptr;
   uint32_t start = NowMs();
@@ -66,6 +66,7 @@ bool ReadFrame(typename Framing::Decoder &decoder, ByteTransport &transport, uin
       start = NowMs();
     }
     core::ByteView received(buffer.data(), static_cast<size_t>(count));
+    tracer.Received(received);
     if (decoder.Next(received)) {
       return true;
     }
@@ -77,14 +78,17 @@ bool ReadFrame(typename Framing::Decoder &decoder, ByteTransport &transport, uin
 /** @brief Read one request, execute it and send any reply. @return true if a request was executed */
 template <typename Framing>
 bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, ByteTransport &transport,
-                uint32_t timeout_ms, bool accept_any_unit = false, const uint32_t *start_wait_ms = nullptr) {
+                uint32_t timeout_ms, bool accept_any_unit, const uint32_t *start_wait_ms,
+                core::ServerCounters &counters, const core::Tracer &tracer) {
   typename Framing::Decoder decoder(core::Direction::kRequest, server.GetByteOrder());
-  if (!ReadFrame<Framing>(decoder, transport, timeout_ms, start_wait_ms)) {
+  const bool found = ReadFrame<Framing>(decoder, transport, timeout_ms, start_wait_ms, tracer);
+  counters.bad_frames += decoder.Errors();
+  if (!found) {
     return false;
   }
   std::array<uint8_t, Framing::kMaxAduSize> reply{};
   size_t size = 0;
-  switch (core::ServeAdu<Framing>(server, model, unit_id, decoder.Frame(), reply, size, accept_any_unit)) {
+  switch (core::ServeAdu<Framing>(server, model, unit_id, decoder.Frame(), reply, size, accept_any_unit, &counters)) {
     case core::ServeResult::kIgnored:
       return false;
     case core::ServeResult::kNoReply:
@@ -92,6 +96,7 @@ bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, B
     case core::ServeResult::kReply:
       break;
   }
+  tracer.Sent(core::ByteView(reply.data(), size));
   if (transport.Write(core::ByteView(reply.data(), size)) != static_cast<int>(size)) {
     return false;
   }

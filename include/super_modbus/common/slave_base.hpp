@@ -104,6 +104,16 @@ class SlaveBase {
     return response;
   }
 
+  /**
+   * @brief Have `function` told all bytes that Poll() and ProcessIncomingFrame() receive and every reply they send:
+   *        `slave.SetTrace(&TracePrinter::Trace, &printer)` prints them. A null function turns tracing off.
+   */
+  void SetTrace(core::TraceFunction function, void *context = nullptr) { tracer_.Set(function, context); }
+
+  /** @brief What Poll() and ProcessIncomingFrame() have received so far, and what became of it. */
+  [[nodiscard]] const core::ServerCounters &Counters() const noexcept { return counters_; }
+  void ResetCounters() noexcept { counters_ = core::ServerCounters(); }
+
  protected:
   SlaveBase(uint8_t id, const WireFormatOptions &options)
       : id_(id),
@@ -118,6 +128,8 @@ class SlaveBase {
   uint8_t id_;
   RegisterBank bank_;
   core::Server server_;
+  core::ServerCounters counters_{};
+  core::Tracer tracer_;
   bool accept_any_unit_id_{false};
 };
 

@@ -9,6 +9,7 @@
 #include "framing.hpp"
 #include "pdu.hpp"
 #include "status.hpp"
+#include "trace.hpp"
 
 /**
  * @file event_client.hpp
@@ -361,7 +362,8 @@ class Client {
         timeout_ms_(1000),
         next_id_(0),
         order_(order),
-        flush_(false) {
+        flush_(false),
+        counters_() {
     for (size_t i = 0; i < MaxPending; ++i) {
       slots_[i].state = State::kFree;
     }
@@ -370,6 +372,23 @@ class Client {
   /** @brief Response timeout of the requests started from now on. Default 1000 ms; 0 waits forever. */
   void SetTimeout(uint32_t timeout_ms) { timeout_ms_ = timeout_ms; }
   uint32_t GetTimeout() const { return timeout_ms_; }
+
+  /**
+   * @brief Have `function` told every frame that Start() encodes and all bytes that Poll() and Process() are given.
+   *        A null function, the default, turns tracing off.
+   */
+  void SetTrace(TraceFunction function, void *context = nullptr) { tracer_.Set(function, context); }
+
+  /** @brief How the requests so far have ended, and what else has been received. */
+  ClientCounters Counters() const {
+    ClientCounters counters = counters_;
+    counters.bad_frames = decoder_.Errors();
+    return counters;
+  }
+  void ResetCounters() {
+    counters_ = ClientCounters();
+    decoder_.ResetErrors();
+  }
 
   /**
    * @brief Start a request.
@@ -419,6 +438,8 @@ class Client {
     started.size = size;
     started.id = id;
     started.status = Status::kPending;
+    ++counters_.requests;
+    tracer_.Sent(ByteView(tx.data(), size));
     return started;
   }
 
@@ -438,7 +459,7 @@ class Client {
     if (TakeFinished(reply)) {
       return true;
     }
-    while (decoder_.Next(in)) {
+    while (NextFrame(in)) {
       if (Match(decoder_.Frame(), reply)) {
         return true;
       }
@@ -644,6 +665,37 @@ class Client {
     }
   }
 
+  /** @brief Decode up to the next frame, and trace the bytes that took. */
+  bool NextFrame(ByteView &in) {
+    const ByteView before = in;
+    const bool found = decoder_.Next(in);
+    tracer_.Received(before.First(before.size() - in.size()));
+    return found;
+  }
+
+  void Count(Status status) {
+    switch (status) {
+      case Status::kOk:
+        ++counters_.ok;
+        break;
+      case Status::kException:
+        ++counters_.exceptions;
+        break;
+      case Status::kTimeout:
+        ++counters_.timeouts;
+        break;
+      case Status::kMalformedResponse:
+        ++counters_.malformed;
+        break;
+      case Status::kFramingError:
+        ++counters_.framing_errors;
+        break;
+      default:
+        ++counters_.aborted;
+        break;
+    }
+  }
+
   /** @brief Free `slot`, describe its end in `reply` and tell its function. */
   bool Report(Slot &slot, Status status, ByteView pdu, Reply &reply) {
     reply.id = slot.id;
@@ -656,6 +708,7 @@ class Client {
     reply.kind = slot.expect;
     reply.count = slot.count;
     reply.order = order_;
+    Count(status);
     const ReplyFunction function = slot.function;
     slot.state = State::kFree;  // before the call, so that the function can start the next request
     if (function != nullptr) {
@@ -684,6 +737,7 @@ class Client {
       }
       return Report(slot, status, adu.pdu, reply);
     }
+    ++counters_.unexpected_frames;
     return false;
   }
 
@@ -727,6 +781,8 @@ class Client {
   uint16_t next_id_;
   ByteOrder order_;
   bool flush_;
+  ClientCounters counters_;
+  Tracer tracer_;
 };
 
 }  // namespace core

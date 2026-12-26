@@ -165,6 +165,19 @@ class MasterBase {
    */
   Result<std::vector<uint8_t>> Execute(const core::Request &request);
 
+  /**
+   * @brief Have `function` told every request frame that is sent and all bytes that are received:
+   *        `master.SetTrace(&TracePrinter::Trace, &printer)` prints them. A null function turns tracing off.
+   */
+  virtual void SetTrace(core::TraceFunction function, void *context = nullptr) = 0;
+
+  /**
+   * @brief How the requests so far have ended, and what else has been received. A request that is retried counts
+   *        once for every time it was sent.
+   */
+  [[nodiscard]] virtual core::ClientCounters Counters() const = 0;
+  virtual void ResetCounters() = 0;
+
  protected:
   MasterBase(ByteTransport &transport, const WireFormatOptions &options)
       : transport_(transport),
@@ -204,6 +217,10 @@ class BasicMaster final : public MasterBase {
   explicit BasicMaster(ByteTransport &transport, WireFormatOptions options = {})
       : MasterBase(transport, options),
         client_(options.byte_order) {}
+
+  void SetTrace(core::TraceFunction function, void *context = nullptr) override { client_.SetTrace(function, context); }
+  [[nodiscard]] core::ClientCounters Counters() const override { return client_.Counters(); }
+  void ResetCounters() override { client_.ResetCounters(); }
 
  private:
   core::Reply Exchange(const core::Request &request, uint32_t timeout_ms) override;

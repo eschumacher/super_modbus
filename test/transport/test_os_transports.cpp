@@ -1,4 +1,15 @@
 // The TCP, UDP and serial transports of super-modbus-transports, against the real operating system
+#ifdef _WIN32
+// Before anything else can include <windows.h>, which would bring the old Winsock with it
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -6,6 +17,8 @@
 #include <gtest/gtest.h>
 #include <thread>
 #include <vector>
+#include <string>
+#include "rs485.hpp"
 #include "super_modbus/super_modbus.hpp"
 #include "super_modbus/transport/serial_transport.hpp"
 #include "super_modbus/transport/tcp_transport.hpp"
@@ -13,8 +26,11 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -59,6 +75,26 @@ struct TcpPair {
   TcpTransport client;
   TcpTransport server;
 };
+
+/** @brief A socket option of a transport's socket, as the operating system reports it; -1 if it does not. */
+int SocketOption(const TcpTransport &transport, int level, int name) {
+  int value = 0;
+#ifdef _WIN32
+  int size = sizeof(value);
+  const int result =
+      ::getsockopt(static_cast<SOCKET>(transport.Handle()), level, name, reinterpret_cast<char *>(&value), &size);
+#else
+  socklen_t size = sizeof(value);
+  const int result = ::getsockopt(static_cast<int>(transport.Handle()), level, name, &value, &size);
+#endif
+  return result == 0 ? value : -1;
+}
+
+/** @brief A port of this machine that nobody listens on. */
+uint16_t UnusedPort() {
+  const TcpListener listener("127.0.0.1", 0);
+  return listener.Port();
+}
 
 template <typename SlaveT>
 void Populate(SlaveT &slave) {
@@ -211,6 +247,174 @@ TEST(TcpTransport, ConnectFailsWhenNobodyListens) {
   EXPECT_FALSE(TcpTransport::Connect("127.0.0.1", port, 3000).IsOpen());
   EXPECT_LT(MsSince(start), 10000);
   EXPECT_FALSE(TcpTransport::Connect("no such host.invalid", 502, 3000).IsOpen());
+}
+
+TEST(TcpTransport, ReconnectsToWhereItConnected) {
+  TcpListener listener("127.0.0.1", 0);
+  TcpTransport client = TcpTransport::Connect("127.0.0.1", listener.Port(), 5000);
+  TcpTransport server = listener.Accept(5000);
+  ASSERT_TRUE(client.IsOpen());
+  ASSERT_TRUE(server.IsOpen());
+  EXPECT_EQ(client.Connects(), 1U);
+
+  // The device sends something and restarts; half of it has been read when the connection is made again
+  ASSERT_EQ(server.Write(Bytes{1, 2}), 2);
+  server.Close();
+  uint8_t buffer[8];
+  ASSERT_EQ(client.Read(core::ByteSpan(buffer, 1), 5000), 1);
+  EXPECT_TRUE(client.Reconnect());
+  EXPECT_EQ(client.Connects(), 2U);
+  server = listener.Accept(5000);
+  ASSERT_TRUE(server.IsOpen());
+  EXPECT_EQ(client.Buffered(), 0U);
+  EXPECT_EQ(client.Read(buffer, 0), 0);  // what the old connection delivered is no part of the new one
+  EXPECT_EQ(client.Write(Bytes{7}), 1);
+  EXPECT_EQ(ReadExactly(server, 1), (Bytes{7}));
+
+  // Moving takes the address along
+  TcpTransport moved(std::move(client));
+  EXPECT_TRUE(moved.Reconnect());
+  EXPECT_EQ(moved.Connects(), 3U);
+  EXPECT_FALSE(client.Reconnect());  // NOLINT(bugprone-use-after-move): that is what is being tested
+
+  // A socket that was handed over, and a transport that never connected, have nowhere to connect to
+  EXPECT_FALSE(server.Reconnect());
+  EXPECT_TRUE(server.IsOpen());
+  EXPECT_EQ(server.Connects(), 0U);
+  TcpTransport closed;
+  EXPECT_FALSE(closed.Reconnect());
+}
+
+TEST(TcpTransport, AMasterRecoversByItselfWhenTheDeviceComesBack) {
+  TcpListener listener("127.0.0.1", 0);
+  ASSERT_TRUE(listener.IsOpen());
+  TcpSlave slave(1);
+  Populate(slave);
+  std::atomic<int> connections{0};
+  // A device that answers one request, restarts (which closes the connection), and then stays up
+  std::thread device([&] {
+    for (int life = 0; life < 2; ++life) {
+      TcpTransport connection = listener.Accept(20000);
+      if (!connection.IsOpen()) {
+        return;
+      }
+      ++connections;
+      if (life == 0) {
+        (void)slave.Poll(connection, 20000);
+        continue;
+      }
+      while (connection.IsOpen()) {
+        (void)slave.Poll(connection, kWaitForever);
+      }
+    }
+  });
+
+  TcpTransport transport = TcpTransport::Connect("127.0.0.1", listener.Port(), 5000);
+  transport.SetAutoReconnect(true, 0);
+  TcpMaster master(transport);
+  master.SetTimeout(5000);
+  EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 1), std::vector<uint16_t>{100});
+
+  // The request that finds the connection gone fails ...
+  EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 1).status(), Status::kTransportError);
+  EXPECT_FALSE(transport.IsOpen());
+  // ... and the next one connects again
+  EXPECT_EQ(master.ReadHoldingRegisters(1, 1, 1), std::vector<uint16_t>{101});
+  EXPECT_EQ(master.ReadHoldingRegisters(1, 2, 1), std::vector<uint16_t>{102});
+  EXPECT_EQ(transport.Connects(), 2U);
+  EXPECT_EQ(connections, 2);
+  EXPECT_EQ(master.Counters().ok, 3U);
+  EXPECT_EQ(master.Counters().aborted, 1U);
+
+  transport.SetAutoReconnect(false);
+  transport.Close();  // the slave's read ends, and with it the thread
+  device.join();
+  EXPECT_EQ(master.ReadHoldingRegisters(1, 0, 1).status(), Status::kTransportError);
+  EXPECT_EQ(transport.Connects(), 2U);  // closed, and told to stay so
+}
+
+TEST(TcpTransport, AFailedReconnectionIsNotRepeatedBeforeItsInterval) {
+  const uint16_t port = UnusedPort();
+  TcpTransport transport = TcpTransport::Connect("127.0.0.1", port, 3000);
+  ASSERT_FALSE(transport.IsOpen());
+  EXPECT_EQ(transport.Connects(), 0U);
+
+  // The device comes up. Whether a write connects to it shows whether a connection was tried.
+  TcpListener listener("127.0.0.1", port);
+  ASSERT_TRUE(listener.IsOpen());
+  EXPECT_LT(transport.Write(Bytes{1}), 0);  // not asked to reconnect
+
+  transport.SetAutoReconnect(true, 600000);
+  EXPECT_LT(transport.Write(Bytes{1}), 0);  // the attempt in Connect() has just failed: not again for ten minutes
+  EXPECT_LT(transport.Write(Bytes{1}), 0);
+  EXPECT_FALSE(transport.IsOpen());
+  EXPECT_EQ(transport.Connects(), 0U);
+
+  transport.SetAutoReconnect(true, 0);
+  EXPECT_EQ(transport.Write(Bytes{4, 5}), 2);
+  EXPECT_EQ(transport.Connects(), 1U);
+  TcpTransport server = listener.Accept(5000);
+  ASSERT_TRUE(server.IsOpen());
+  EXPECT_EQ(ReadExactly(server, 2), (Bytes{4, 5}));
+
+  // A connection that is lost is made again at once, whatever the interval: nothing has failed yet
+  transport.SetAutoReconnect(true, 600000);
+  server.Close();
+  uint8_t buffer[8];
+  EXPECT_LT(transport.Read(buffer, 5000), 0);
+  EXPECT_EQ(transport.Write(Bytes{6}), 1);
+  EXPECT_EQ(transport.Connects(), 2U);
+  server = listener.Accept(5000);
+  EXPECT_EQ(ReadExactly(server, 1), (Bytes{6}));
+}
+
+TEST(TcpTransport, KeepAliveIsSetOnThisAndEveryLaterConnection) {
+  TcpListener listener("127.0.0.1", 0);
+  TcpTransport client = TcpTransport::Connect("127.0.0.1", listener.Port(), 5000);
+  ASSERT_TRUE(client.IsOpen());
+  EXPECT_EQ(SocketOption(client, SOL_SOCKET, SO_KEEPALIVE), 0);
+
+  const auto expect_on = [&client] {
+    EXPECT_GT(SocketOption(client, SOL_SOCKET, SO_KEEPALIVE), 0);
+#if defined(__linux__)
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPIDLE), 7);
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPINTVL), 3);
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPCNT), 4);
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_USER_TIMEOUT), (7 + 3 * 4) * 1000);
+#elif defined(__APPLE__)
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPALIVE), 7);
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPINTVL), 3);
+    EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_KEEPCNT), 4);
+#endif
+  };
+  EXPECT_TRUE(client.SetKeepAlive(7, 3, 4));
+  expect_on();
+  ASSERT_TRUE(client.Reconnect());
+  expect_on();
+
+  EXPECT_TRUE(client.SetKeepAlive(0));
+  EXPECT_EQ(SocketOption(client, SOL_SOCKET, SO_KEEPALIVE), 0);
+#if defined(__linux__)
+  EXPECT_EQ(SocketOption(client, IPPROTO_TCP, TCP_USER_TIMEOUT), 0);
+#endif
+  ASSERT_TRUE(client.Reconnect());
+  EXPECT_EQ(SocketOption(client, SOL_SOCKET, SO_KEEPALIVE), 0);
+
+  // Asked for before there is a connection, it is applied when there is one
+  const uint16_t port = UnusedPort();
+  TcpTransport later = TcpTransport::Connect("127.0.0.1", port, 3000);
+  ASSERT_FALSE(later.IsOpen());
+  EXPECT_TRUE(later.SetKeepAlive());
+  const TcpListener second("127.0.0.1", port);
+  ASSERT_TRUE(second.IsOpen());
+  ASSERT_TRUE(later.Reconnect());
+  EXPECT_GT(SocketOption(later, SOL_SOCKET, SO_KEEPALIVE), 0);
+
+  // The server's side of a connection can have it too
+  TcpTransport server = listener.Accept(5000);
+  ASSERT_TRUE(server.IsOpen());
+  EXPECT_TRUE(server.SetKeepAlive(7, 3, 4));
+  EXPECT_GT(SocketOption(server, SOL_SOCKET, SO_KEEPALIVE), 0);
 }
 
 TEST(TcpTransport, MovingKeepsTheConnection) {
@@ -485,6 +689,93 @@ TEST(UdpTransport, MovingKeepsTheSocket) {
 // Serial ports
 // ---------------------------------------------------------------------------------------------------------------------
 
+namespace {
+
+/** @brief Records what the RS-485 sequence does to a line, and fails where told to. */
+struct RecordedLine {
+  std::vector<std::string> log;
+  int rts_failure{0};    // which call of SetRts() fails, counted from 1; 0: none
+  int write_result{-2};  // what Write() returns; -2: everything it was given
+  bool drains{true};
+
+  bool SetRts(bool high) {
+    log.emplace_back(high ? "rts high" : "rts low");
+    ++rts_calls_;
+    return rts_calls_ != rts_failure;
+  }
+  void Wait(uint32_t ms) { log.push_back("wait " + std::to_string(ms)); }
+  int Write(core::ByteView data) {
+    log.push_back("write " + std::to_string(data.size()));
+    return write_result == -2 ? static_cast<int>(data.size()) : write_result;
+  }
+  bool Drain() {
+    log.emplace_back("drain");
+    return drains;
+  }
+
+ private:
+  int rts_calls_{0};
+};
+
+using Log = std::vector<std::string>;
+
+}  // namespace
+
+TEST(Rs485, SwitchesToSendingWritesWaitsUntilSentAndSwitchesBack) {
+  const Bytes frame{1, 2, 3, 4};
+  Rs485Settings settings;
+  settings.mode = Rs485Mode::kRts;
+  settings.delay_before_send_ms = 2;
+  settings.delay_after_send_ms = 3;
+  RecordedLine line;
+  EXPECT_EQ(detail::SendWithDirection(line, frame, settings), 4);
+  EXPECT_EQ(line.log, (Log{"rts high", "wait 2", "write 4", "drain", "wait 3", "rts low"}));
+
+  // A transceiver that sends while RTS is low, and needs no time
+  settings.rts_high_to_send = false;
+  settings.delay_before_send_ms = 0;
+  settings.delay_after_send_ms = 0;
+  RecordedLine inverted;
+  EXPECT_EQ(detail::SendWithDirection(inverted, frame, settings), 4);
+  EXPECT_EQ(inverted.log, (Log{"rts low", "write 4", "drain", "rts high"}));
+}
+
+TEST(Rs485, GoesBackToReceivingWhateverFails) {
+  // A transceiver left sending silences every other device on the bus
+  const Bytes frame{1, 2, 3, 4};
+  Rs485Settings settings;
+  settings.mode = Rs485Mode::kRts;
+  settings.delay_before_send_ms = 2;
+  settings.delay_after_send_ms = 3;
+
+  RecordedLine write_fails;
+  write_fails.write_result = -1;
+  EXPECT_LT(detail::SendWithDirection(write_fails, frame, settings), 0);
+  EXPECT_EQ(write_fails.log, (Log{"rts high", "wait 2", "write 4", "rts low"}));
+
+  RecordedLine writes_half;
+  writes_half.write_result = 2;
+  EXPECT_LT(detail::SendWithDirection(writes_half, frame, settings), 0);
+  EXPECT_EQ(writes_half.log, (Log{"rts high", "wait 2", "write 4", "rts low"}));
+
+  RecordedLine drain_fails;
+  drain_fails.drains = false;
+  EXPECT_LT(detail::SendWithDirection(drain_fails, frame, settings), 0);
+  EXPECT_EQ(drain_fails.log, (Log{"rts high", "wait 2", "write 4", "drain", "rts low"}));
+
+  // RTS cannot be set: nothing is written into a line that is not switched to sending
+  RecordedLine no_rts;
+  no_rts.rts_failure = 1;
+  EXPECT_LT(detail::SendWithDirection(no_rts, frame, settings), 0);
+  EXPECT_EQ(no_rts.log, (Log{"rts high"}));
+
+  // RTS cannot be set back: the frame is out, but the port is of no further use, and the caller is told
+  RecordedLine stuck;
+  stuck.rts_failure = 2;
+  EXPECT_LT(detail::SendWithDirection(stuck, frame, settings), 0);
+  EXPECT_EQ(stuck.log, (Log{"rts high", "wait 2", "write 4", "drain", "wait 3", "rts low"}));
+}
+
 TEST(SerialTransport, AClosedTransportFails) {
   SerialTransport port;
   uint8_t buffer[8];
@@ -631,6 +922,44 @@ TEST(SerialTransport, RefusesSettingsItCannotApply) {
       }
     }
   }
+}
+
+TEST(SerialTransport, Rs485IsRefusedWhereThePortCannotDoIt) {
+  Rs485Settings by_rts;
+  by_rts.mode = Rs485Mode::kRts;
+  Rs485Settings by_driver;
+  by_driver.mode = Rs485Mode::kDriver;
+
+  SerialTransport closed;
+  EXPECT_FALSE(closed.SetRs485(by_rts));
+  EXPECT_FALSE(closed.SetRs485(Rs485Settings{}));
+
+  Pty pty;
+  ASSERT_FALSE(pty.Device().empty());
+  SerialTransport port(pty.Device(), 19200);
+  ASSERT_TRUE(port.IsOpen());
+  EXPECT_EQ(port.GetRs485().mode, Rs485Mode::kOff);
+  EXPECT_TRUE(port.SetRs485(Rs485Settings{}));  // off is what every port can do
+
+  // A pseudo-terminal's driver has no RS-485 mode
+  EXPECT_FALSE(port.SetRs485(by_driver));
+  EXPECT_EQ(port.GetRs485().mode, Rs485Mode::kOff);
+
+  // Nor has it an RTS line, on Linux. Where a system pretends it has, the port is switched for every write.
+  const bool has_rts = port.SetRs485(by_rts);
+#ifdef __linux__
+  EXPECT_FALSE(has_rts);
+#endif
+  EXPECT_EQ(port.GetRs485().mode, has_rts ? Rs485Mode::kRts : Rs485Mode::kOff);
+
+  // Refused or not, the port goes on carrying bytes
+  EXPECT_EQ(port.Write(Bytes{1, 2, 3}), 3);
+  EXPECT_TRUE(port.Flush());
+  EXPECT_EQ(pty.Receive(3), (Bytes{1, 2, 3}));
+
+  // A port that is opened again starts with it off
+  ASSERT_TRUE(port.Open(pty.Device(), 9600));
+  EXPECT_EQ(port.GetRs485().mode, Rs485Mode::kOff);
 }
 
 TEST(SerialTransport, ReportsAPortThatHasGone) {

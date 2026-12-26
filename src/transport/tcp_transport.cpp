@@ -1,5 +1,6 @@
 #include "super_modbus/transport/tcp_transport.hpp"
 #include <algorithm>
+#include <chrono>
 #include <utility>
 #include "os_socket.hpp"
 
@@ -18,7 +19,10 @@ TcpTransport::TcpTransport(SocketHandle socket)
   }
 }
 
-TcpTransport TcpTransport::Connect(const std::string &host, uint16_t port, uint32_t timeout_ms) {
+namespace {
+
+/** @brief A socket connected to the first of the host's addresses that accepts; kNoOsSocket if none does. */
+OsSocket ConnectSocket(const std::string &host, uint16_t port, uint32_t timeout_ms) {
   const detail::Addresses addresses(host, port, SOCK_STREAM, false);
   for (const addrinfo *address = addresses.First(); address != nullptr; address = address->ai_next) {
     const OsSocket socket = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
@@ -35,37 +39,86 @@ TcpTransport TcpTransport::Connect(const std::string &host, uint16_t port, uint3
           ::getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &size) == 0 && error == 0;
     }
     if (connected) {
-      return TcpTransport(FromOs(socket));
+      return socket;
     }
     detail::CloseOsSocket(socket);
   }
-  return TcpTransport();
+  return kNoOsSocket;
+}
+
+}  // namespace
+
+TcpTransport TcpTransport::Connect(const std::string &host, uint16_t port, uint32_t timeout_ms) {
+  TcpTransport transport;
+  transport.host_ = host;
+  transport.port_ = port;
+  transport.connect_timeout_ms_ = timeout_ms;
+  (void)transport.Reconnect();
+  return transport;
+}
+
+bool TcpTransport::Reconnect() {
+  if (host_.empty()) {
+    return false;  // made from a socket: there is nowhere to connect to
+  }
+  Close();
+  position_ = size_ = 0;  // what the old connection delivered is no part of the new one
+  attempted_ = true;
+  last_attempt_ = std::chrono::steady_clock::now();
+  const OsSocket socket = ConnectSocket(host_, port_, connect_timeout_ms_);
+  if (socket == kNoOsSocket) {
+    return false;
+  }
+  socket_ = FromOs(socket);
+  attempted_ = false;
+  ++connects_;
+  if (keepalive_idle_s_ != 0) {
+    (void)detail::SetKeepAlive(socket, keepalive_idle_s_, keepalive_interval_s_, keepalive_probes_);
+  }
+  return true;
+}
+
+bool TcpTransport::SetKeepAlive(uint32_t idle_s, uint32_t interval_s, uint32_t probes) {
+  keepalive_idle_s_ = idle_s;
+  keepalive_interval_s_ = interval_s;
+  keepalive_probes_ = probes;
+  return socket_ == kNoSocket || detail::SetKeepAlive(Native(socket_), idle_s, interval_s, probes);
 }
 
 TcpTransport::~TcpTransport() {
   Close();
 }
 
-TcpTransport::TcpTransport(TcpTransport &&other) noexcept
-    : socket_(other.socket_),
-      write_timeout_ms_(other.write_timeout_ms_),
-      buffer_(other.buffer_),
-      position_(other.position_),
-      size_(other.size_) {
+void TcpTransport::MoveFrom(TcpTransport &other) noexcept {
+  socket_ = other.socket_;
+  write_timeout_ms_ = other.write_timeout_ms_;
+  host_ = std::move(other.host_);
+  port_ = other.port_;
+  connect_timeout_ms_ = other.connect_timeout_ms_;
+  connects_ = other.connects_;
+  auto_reconnect_ = other.auto_reconnect_;
+  attempted_ = other.attempted_;
+  retry_interval_ms_ = other.retry_interval_ms_;
+  last_attempt_ = other.last_attempt_;
+  keepalive_idle_s_ = other.keepalive_idle_s_;
+  keepalive_interval_s_ = other.keepalive_interval_s_;
+  keepalive_probes_ = other.keepalive_probes_;
+  buffer_ = other.buffer_;
+  position_ = other.position_;
+  size_ = other.size_;
   other.socket_ = kNoSocket;
+  other.host_.clear();  // the connection and where it leads have moved: the other transport is a closed one
   other.position_ = other.size_ = 0;
+}
+
+TcpTransport::TcpTransport(TcpTransport &&other) noexcept {
+  MoveFrom(other);
 }
 
 TcpTransport &TcpTransport::operator=(TcpTransport &&other) noexcept {
   if (this != &other) {
     Close();
-    socket_ = other.socket_;
-    write_timeout_ms_ = other.write_timeout_ms_;
-    buffer_ = other.buffer_;
-    position_ = other.position_;
-    size_ = other.size_;
-    other.socket_ = kNoSocket;
-    other.position_ = other.size_ = 0;
+    MoveFrom(other);
   }
   return *this;
 }
@@ -120,7 +173,12 @@ int TcpTransport::Read(core::ByteSpan buffer, uint32_t timeout_ms) {
 
 int TcpTransport::Write(core::ByteView data) {
   if (socket_ == kNoSocket) {
-    return -1;
+    // With automatic reconnection: once at once, then no more often than asked, and never by waiting
+    const bool due = !attempted_ ||
+                     std::chrono::steady_clock::now() - last_attempt_ >= std::chrono::milliseconds(retry_interval_ms_);
+    if (!auto_reconnect_ || !due || !Reconnect()) {
+      return -1;
+    }
   }
   size_t sent = 0;
   while (sent < data.size()) {

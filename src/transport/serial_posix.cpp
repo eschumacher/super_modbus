@@ -1,17 +1,24 @@
 // Serial ports on Linux, macOS and the BSDs (termios).
 
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/serial.h>
+#endif
 #ifdef __APPLE__
 #include <sys/select.h>
 #include <chrono>
 #endif
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <iterator>
+#include <thread>
 #include <utility>
 #include "os_socket.hpp"
+#include "rs485.hpp"
 #include "super_modbus/transport/serial_transport.hpp"
 
 namespace supermb {
@@ -160,6 +167,77 @@ bool Configure(int fd, uint32_t baud_rate, char parity, int data_bits, int stop_
   return ::tcsetattr(fd, TCSANOW, &tty) == 0;
 }
 
+int WriteAll(int fd, core::ByteView data) {
+  size_t written = 0;
+  while (written < data.size()) {
+    const ssize_t count = ::write(fd, data.data() + written, data.size() - written);
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      return -1;
+    }
+    written += static_cast<size_t>(count);
+  }
+  return static_cast<int>(written);
+}
+
+/** @brief Wait until everything written has been transmitted. */
+bool Drain(int fd) {
+  for (;;) {
+    if (::tcdrain(fd) == 0) {
+      return true;
+    }
+    if (errno != EINTR) {
+      return false;
+    }
+  }
+}
+
+bool SetRts(int fd, bool high) {
+  int line = TIOCM_RTS;
+  return ::ioctl(fd, high ? TIOCMBIS : TIOCMBIC, &line) == 0;
+}
+
+/** @brief The port, as the RS-485 sequence needs it. */
+struct RtsLine {
+  int fd;
+
+  bool SetRts(bool high) const { return supermb::SetRts(fd, high); }
+  static void Wait(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+  int Write(core::ByteView data) const { return WriteAll(fd, data); }
+  bool Drain() const { return supermb::Drain(fd); }
+};
+
+/** @brief Turn the serial driver's own RS-485 mode on or off. @return false if the driver has none */
+bool SetDriverRs485(int fd, const Rs485Settings &settings, bool on) {
+#if defined(__linux__) && defined(TIOCSRS485)
+  serial_rs485 config{};
+  if (::ioctl(fd, TIOCGRS485, &config) != 0) {
+    return false;
+  }
+  if (on) {
+    config.flags |= SER_RS485_ENABLED;
+    config.flags &= ~static_cast<__u32>(SER_RS485_RTS_ON_SEND | SER_RS485_RTS_AFTER_SEND);
+    config.flags |= settings.rts_high_to_send ? SER_RS485_RTS_ON_SEND : SER_RS485_RTS_AFTER_SEND;
+    config.delay_rts_before_send = settings.delay_before_send_ms;
+    config.delay_rts_after_send = settings.delay_after_send_ms;
+  } else {
+    config.flags &= ~static_cast<__u32>(SER_RS485_ENABLED);
+  }
+  if (::ioctl(fd, TIOCSRS485, &config) != 0) {
+    return false;
+  }
+  // A driver may accept the call and leave the mode off: ask what it did
+  serial_rs485 applied{};
+  return ::ioctl(fd, TIOCGRS485, &applied) == 0 && ((applied.flags & SER_RS485_ENABLED) != 0) == on;
+#else
+  (void)fd;
+  (void)settings;
+  return !on;  // nothing to turn off, and nothing that could be turned on
+#endif
+}
+
 }  // namespace
 
 SerialTransport::SerialTransport(const std::string &port, uint32_t baud_rate, char parity, int data_bits,
@@ -175,6 +253,7 @@ SerialTransport::SerialTransport(SerialTransport &&other) noexcept
     : handle_(other.handle_),
       read_timeout_ms_(other.read_timeout_ms_),  // these two are only used on Windows
       read_timeout_set_(other.read_timeout_set_),
+      rs485_(other.rs485_),
       buffer_(other.buffer_),
       position_(other.position_),
       size_(other.size_) {
@@ -188,6 +267,7 @@ SerialTransport &SerialTransport::operator=(SerialTransport &&other) noexcept {
     handle_ = other.handle_;
     read_timeout_ms_ = other.read_timeout_ms_;
     read_timeout_set_ = other.read_timeout_set_;
+    rs485_ = other.rs485_;
     buffer_ = other.buffer_;
     position_ = other.position_;
     size_ = other.size_;
@@ -223,7 +303,38 @@ void SerialTransport::Close() noexcept {
     (void)::close(static_cast<int>(handle_));
     handle_ = -1;
   }
+  rs485_ = Rs485Settings{};
   position_ = size_ = 0;
+}
+
+bool SerialTransport::SetRs485(const Rs485Settings &settings) {
+  if (handle_ == -1) {
+    return false;
+  }
+  const int fd = static_cast<int>(handle_);
+  switch (settings.mode) {
+    case Rs485Mode::kDriver:
+      if (!SetDriverRs485(fd, settings, true)) {
+        return false;
+      }
+      break;
+    case Rs485Mode::kRts:
+      // Receiving until there is something to send; a port without an RTS line refuses this
+      if (!SetRts(fd, !settings.rts_high_to_send)) {
+        return false;
+      }
+      break;
+    case Rs485Mode::kOff:
+      if (rs485_.mode == Rs485Mode::kRts) {
+        (void)SetRts(fd, true);  // as a port is when it has just been opened
+      }
+      break;
+  }
+  if (rs485_.mode == Rs485Mode::kDriver && settings.mode != Rs485Mode::kDriver) {
+    (void)SetDriverRs485(fd, settings, false);
+  }
+  rs485_ = settings;
+  return true;
 }
 
 void SerialTransport::DiscardInput() noexcept {
@@ -264,32 +375,16 @@ int SerialTransport::Write(core::ByteView data) {
   if (handle_ == -1) {
     return -1;
   }
-  size_t written = 0;
-  while (written < data.size()) {
-    const ssize_t count = ::write(static_cast<int>(handle_), data.data() + written, data.size() - written);
-    if (count < 0 && errno == EINTR) {
-      continue;
-    }
-    if (count <= 0) {
-      return -1;
-    }
-    written += static_cast<size_t>(count);
+  const int fd = static_cast<int>(handle_);
+  if (rs485_.mode == Rs485Mode::kRts) {
+    RtsLine line{fd};
+    return detail::SendWithDirection(line, data, rs485_);
   }
-  return static_cast<int>(written);
+  return WriteAll(fd, data);
 }
 
 bool SerialTransport::Flush() {
-  if (handle_ == -1) {
-    return false;
-  }
-  for (;;) {
-    if (::tcdrain(static_cast<int>(handle_)) == 0) {
-      return true;
-    }
-    if (errno != EINTR) {
-      return false;
-    }
-  }
+  return handle_ != -1 && Drain(static_cast<int>(handle_));
 }
 
 }  // namespace supermb

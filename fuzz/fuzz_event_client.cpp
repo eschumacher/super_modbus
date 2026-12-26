@@ -53,7 +53,12 @@ class Session {
         order_(order),
         now_ms_(0xFFFFFF00U),  // so that the clock wraps during the run
         started_(0),
-        reported_(0) {}
+        reported_(0),
+        delivered_(0),
+        traced_sent_(0),
+        traced_received_(0) {
+    client_.SetTrace(&Session::Trace, this);
+  }
 
   void Run(Input &input) {
     while (!input.Empty()) {
@@ -89,12 +94,14 @@ class Session {
       }
       Require(client_.Outstanding() <= kMaxPending);
       Require(started_ == reported_ + client_.Outstanding());
+      CheckCounters();
     }
     // However the script went, an abort ends every request
     client_.Abort();
     Deliver(ByteView(), 0);
     Require(client_.Outstanding() == 0);
     Require(started_ == reported_);
+    CheckCounters();
     uint32_t wait_ms = 0;
     Require(!client_.NextTimeout(now_ms_, wait_ms));
   }
@@ -253,7 +260,29 @@ class Session {
   }
 
   /** @brief Hand bytes to the client, `chunk` at a time (0: all at once). */
+  static void Trace(void *session, const supermb::core::TraceEvent &event) {
+    Session &self = *static_cast<Session *>(session);
+    Require(!event.bytes.empty());
+    if (event.kind == supermb::core::TraceKind::kSent) {
+      ++self.traced_sent_;
+    } else {
+      self.traced_received_ += event.bytes.size();
+    }
+  }
+
+  /** @brief The counters agree with what was started, reported and delivered; no byte is traced twice. */
+  void CheckCounters() const {
+    const supermb::core::ClientCounters counters = client_.Counters();
+    Require(counters.requests == started_);
+    Require(counters.ok + counters.exceptions + counters.timeouts + counters.malformed + counters.framing_errors +
+                counters.aborted ==
+            reported_);
+    Require(traced_sent_ == started_);
+    Require(traced_received_ <= delivered_);
+  }
+
   void Deliver(ByteView stream, size_t chunk) {
+    delivered_ += stream.size();
     do {
       const size_t size = chunk == 0 || chunk > stream.size() ? stream.size() : chunk;
       client_.Process(stream.First(size), now_ms_);
@@ -284,6 +313,9 @@ class Session {
   uint32_t now_ms_;
   size_t started_;
   size_t reported_;
+  size_t delivered_;
+  size_t traced_sent_;
+  size_t traced_received_;
   Sent sent_[kMaxPending] = {};
 };
 

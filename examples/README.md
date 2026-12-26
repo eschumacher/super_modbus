@@ -1,6 +1,6 @@
 # Super Modbus Examples
 
-Every example is built by `cmake -S . -B build -DBUILD_EXAMPLES=ON && cmake --build build`, and CI builds and runs them, so they stay in step with the library.
+Every example in `core/`, `blocking/` and `transports/` is built by `cmake -S . -B build -DBUILD_EXAMPLES=ON && cmake --build build`, and CI builds and runs them, so they stay in step with the library. The projects in `platforms/` are complete firmware for a kind of hardware, each with a build of its own that CI runs in an emulator.
 
 The examples are sorted by the layer of the library they use, which is also what they include and link:
 
@@ -10,11 +10,19 @@ The examples are sorted by the layer of the library they use, which is also what
 | `examples/blocking/` | Masters and slaves over a transport that is not the library's | `super_modbus/super_modbus.hpp` | `super-modbus::super-modbus` |
 | `examples/transports/` | Complete programs on the library's sockets and serial ports | `super_modbus/transports.hpp` | `super-modbus::transports` |
 
+And by hardware, as projects of their own:
+
+| Directory | What it is | Layer |
+|---|---|---|
+| [`examples/platforms/cortex-m/`](platforms/cortex-m/) | Firmware for a Cortex-M without an operating system: an RTU server in 6.5 kB of flash and 720 bytes of RAM. Runs in QEMU. | core |
+| [`examples/platforms/esp32/`](platforms/esp32/) | An ESP-IDF project: a Modbus TCP server over Wi-Fi and an RTU server on the USB port. Runs in Espressif's QEMU. | everything |
+
 ## Where to start
 
 | You have | Start from | Uses |
 |---|---|---|
-| A microcontroller, an RTOS task or any codebase with its own I/O | `core/example_bare_metal.cpp` | core only (C++11, no heap, no OS) |
+| A microcontroller, an RTOS task or any codebase with its own I/O | `core/example_bare_metal.cpp`, and `platforms/cortex-m/` for the whole firmware around it | core only (C++11, no heap, no OS) |
+| An ESP32 | `platforms/esp32/` | everything |
 | An event loop or an async framework, as a client | `core/example_event_loop.cpp` | core only |
 | An event loop of your own, as a server for many connections | `core/example_core_tcp_server.cpp` | core only |
 | Threads and your own way to send and receive bytes | `blocking/example_master_slave_loopback.cpp`, and [Transports](#transports) below | masters and slaves |
@@ -44,7 +52,7 @@ An RTU server the way firmware would write it: a UART receive interrupt fills a 
 ./build/example_bare_metal
 ```
 
-It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/core/example_bare_metal.cpp`), which CI checks.
+It compiles for a Cortex-M0 as is (`arm-none-eabi-g++ -std=c++11 -fno-exceptions -fno-rtti -Iinclude -c examples/core/example_bare_metal.cpp`), which CI checks. [`platforms/cortex-m/`](platforms/cortex-m/) is the same file as a complete firmware for a Cortex-M3, with the board's side, start-up code, linker script and a size budget.
 
 ### `example_event_loop.cpp`
 

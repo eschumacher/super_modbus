@@ -18,7 +18,11 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#if __has_include(<poll.h>)
 #include <poll.h>
+#else
+#include <sys/poll.h>  // ESP-IDF
+#endif
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -124,6 +128,12 @@ void PrepareSocket(OsSocket socket, bool tcp);
 
 /** @brief The port a socket is bound to; 0 if it cannot be told. */
 uint16_t LocalPort(OsSocket socket);
+
+/**
+ * @brief An address as text ("192.168.1.20", "fe80::1%eth0") and its port, without asking any name server.
+ * @return false if it cannot be told
+ */
+bool NumericAddress(const sockaddr_storage &address, OsSockLen size, std::string &host, uint16_t &port);
 
 /**
  * @brief Turn TCP keepalive on (idle_s > 0) or off, as TcpTransport::SetKeepAlive() describes.

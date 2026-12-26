@@ -1,0 +1,2 @@
+# Written for an ESP32-S3; others with Wi-Fi work too: idf.py set-target <chip>
+CONFIG_IDF_TARGET="esp32s3"

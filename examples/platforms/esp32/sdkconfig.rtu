@@ -1,0 +1,5 @@
+# With sdkconfig.defaults, for Modbus RTU on the USB port as well:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.rtu" build
+CONFIG_EXAMPLE_RTU_OVER_USB=y
+# Nothing but Modbus frames may travel on that port: the log stays on UART0
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

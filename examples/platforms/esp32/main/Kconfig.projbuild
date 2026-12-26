@@ -1,0 +1,66 @@
+menu "Modbus example"
+
+    choice EXAMPLE_NETWORK
+        prompt "Network"
+        default EXAMPLE_NETWORK_WIFI
+
+        config EXAMPLE_NETWORK_WIFI
+            bool "Wi-Fi"
+
+        config EXAMPLE_NETWORK_QEMU
+            bool "The Ethernet of the QEMU emulator (no board needed)"
+            select ETH_USE_OPENETH
+            help
+                For `idf.py qemu`: Espressif's QEMU has no Wi-Fi, but an Ethernet interface. This is how CI runs
+                the example. It does not work on a real chip.
+    endchoice
+
+    config EXAMPLE_WIFI_SSID
+        string "Wi-Fi network (SSID)"
+        depends on EXAMPLE_NETWORK_WIFI
+        default "myssid"
+        help
+            The network the board joins. It gets its address from the network (DHCP) and logs it.
+
+    config EXAMPLE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        depends on EXAMPLE_NETWORK_WIFI
+        default "mypassword"
+
+    config EXAMPLE_TCP_PORT
+        int "Modbus TCP port"
+        range 1 65535
+        default 502
+        help
+            502 is the port Modbus TCP clients expect.
+
+    config EXAMPLE_UNIT_ID
+        int "Unit id (slave address)"
+        range 1 247
+        default 1
+        help
+            Over TCP the server answers every unit id, as devices with one unit behind their port do. Over USB
+            it answers this one, and executes broadcasts.
+
+    config EXAMPLE_OUTPUT_GPIO
+        int "GPIO that coil 0 switches (-1 for none)"
+        range -1 48
+        default -1
+        help
+            A pin with an LED or a relay on it. Writing coil 0 switches it.
+
+    config EXAMPLE_RTU_OVER_USB
+        bool "Also serve Modbus RTU on the USB port (USB Serial/JTAG)"
+        depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+        default n
+        help
+            The chip's own USB port shows up as a serial port on the computer it is plugged into, and a Modbus
+            RTU master there can talk to the board through it: no RS-485 transceiver, no wiring.
+
+            The port then carries Modbus frames and nothing else, so the log must stay off it: set
+            "Component config > ESP System Settings > Channel for console secondary output" to "No secondary
+            console" (sdkconfig.rtu does both). The log is on UART0 then, which boards with two USB sockets have on
+            the one marked UART. A board with one socket has no log in this mode; the input registers 4 to 7 hold
+            its IP address.
+
+endmenu

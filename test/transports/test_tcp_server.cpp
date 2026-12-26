@@ -9,6 +9,8 @@
 #endif
 #include <winsock2.h>
 #else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #endif
 #include <array>
@@ -360,6 +362,92 @@ TEST(TcpServer, DisconnectsClientsThatSendNothingForTooLong) {
   EXPECT_EQ(served.server.Stats().idle, 1U);
   EXPECT_TRUE(IsDisconnected(served, transport));
 }
+
+#ifndef _WIN32
+
+/**
+ * @brief The server's end of a client's connection, or -1: the socket of this process whose peer is the client.
+ *
+ * The server does not give its sockets out. The test is in the same process, though, so the descriptor is there to
+ * be found. Not on Windows, where sockets are not small numbers.
+ */
+int ServerEndOf(const TcpTransport &client) {
+  sockaddr_in own{};
+  socklen_t own_size = sizeof(own);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API works this way
+  if (::getsockname(static_cast<int>(client.Handle()), reinterpret_cast<sockaddr *>(&own), &own_size) != 0) {
+    return -1;
+  }
+  for (int descriptor = 0; descriptor < 4096; ++descriptor) {
+    sockaddr_in peer{};
+    socklen_t peer_size = sizeof(peer);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (::getpeername(descriptor, reinterpret_cast<sockaddr *>(&peer), &peer_size) == 0 && peer.sin_family == AF_INET &&
+        peer.sin_port == own.sin_port) {
+      return descriptor;
+    }
+  }
+  return -1;
+}
+
+int Option(int descriptor, int level, int name) {
+  int value = 0;
+  socklen_t size = sizeof(value);
+  return ::getsockopt(descriptor, level, name, &value, &size) == 0 ? value : -1;
+}
+
+/** @brief Whether the operating system probes this connection as told; idle_s 0 means not at all. */
+void ExpectKeepAlive(int descriptor, int idle_s, int interval_s, int probes) {
+  ASSERT_GE(descriptor, 0);
+  if (idle_s == 0) {
+    EXPECT_EQ(Option(descriptor, SOL_SOCKET, SO_KEEPALIVE), 0);
+    return;
+  }
+  EXPECT_GT(Option(descriptor, SOL_SOCKET, SO_KEEPALIVE), 0);
+#if defined(__linux__)
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPIDLE), idle_s);
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPINTVL), interval_s);
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPCNT), probes);
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_USER_TIMEOUT), (idle_s + interval_s * probes) * 1000);
+#elif defined(__APPLE__)
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPALIVE), idle_s);
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPINTVL), interval_s);
+  EXPECT_EQ(Option(descriptor, IPPROTO_TCP, TCP_KEEPCNT), probes);
+#else
+  (void)interval_s;
+  (void)probes;
+#endif
+}
+
+TEST(TcpServer, HasTheSystemProbeTheConnectionsItAccepts) {
+  Served served;
+
+  // Unless told otherwise: after 60 s of silence, every 10 s, 3 times
+  TcpTransport first = served.Connect();
+  ASSERT_TRUE(served.PollUntil([&] { return served.server.Clients() == 1; }));
+  const int first_end = ServerEndOf(first);
+  ExpectKeepAlive(first_end, 60, 10, 3);
+
+  // Other times apply to the clients that connect from then on
+  served.server.SetKeepAlive(7, 3, 4);
+  TcpTransport second = served.Connect();
+  ASSERT_TRUE(served.PollUntil([&] { return served.server.Clients() == 2; }));
+  ExpectKeepAlive(ServerEndOf(second), 7, 3, 4);
+  ExpectKeepAlive(first_end, 60, 10, 3);
+
+  // And off is off
+  served.server.SetKeepAlive(0);
+  TcpTransport third = served.Connect();
+  ASSERT_TRUE(served.PollUntil([&] { return served.server.Clients() == 3; }));
+  ExpectKeepAlive(ServerEndOf(third), 0, 0, 0);
+
+  // The connections work as before
+  EXPECT_EQ(Ask(served, first, ReadRequest(1, 0, 2)), kTwoZeroRegisters);
+  EXPECT_EQ(Ask(served, second, ReadRequest(1, 0, 2)), kTwoZeroRegisters);
+  EXPECT_EQ(Ask(served, third, ReadRequest(1, 0, 2)), kTwoZeroRegisters);
+}
+
+#endif  // _WIN32
 
 TEST(TcpServer, AClientThatDoesNotTakeItsRepliesHoldsUpNobodyAndIsDropped) {
   Served served;

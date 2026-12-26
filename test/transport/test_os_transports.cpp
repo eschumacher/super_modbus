@@ -945,17 +945,22 @@ TEST(SerialTransport, Rs485IsRefusedWhereThePortCannotDoIt) {
   EXPECT_FALSE(port.SetRs485(by_driver));
   EXPECT_EQ(port.GetRs485().mode, Rs485Mode::kOff);
 
-  // Nor has it an RTS line, on Linux. Where a system pretends it has, the port is switched for every write.
+  // Nor has it an RTS line, on Linux. Other systems may pretend it has.
   const bool has_rts = port.SetRs485(by_rts);
 #ifdef __linux__
   EXPECT_FALSE(has_rts);
 #endif
   EXPECT_EQ(port.GetRs485().mode, has_rts ? Rs485Mode::kRts : Rs485Mode::kOff);
 
+  // Off again before writing: with RTS switching a write waits until the bytes are out, and on some systems a
+  // pseudo-terminal counts as drained only when the other end has taken them, which this thread does afterwards
+  EXPECT_TRUE(port.SetRs485(Rs485Settings{}));
+  EXPECT_EQ(port.GetRs485().mode, Rs485Mode::kOff);
+
   // Refused or not, the port goes on carrying bytes
   EXPECT_EQ(port.Write(Bytes{1, 2, 3}), 3);
-  EXPECT_TRUE(port.Flush());
   EXPECT_EQ(pty.Receive(3), (Bytes{1, 2, 3}));
+  EXPECT_TRUE(port.Flush());
 
   // A port that is opened again starts with it off
   ASSERT_TRUE(port.Open(pty.Device(), 9600));

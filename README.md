@@ -10,7 +10,8 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Portable core**: Header-only C++11 with no I/O, heap, exceptions or threads; usable on microcontrollers and in event loops
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Three layers, each usable alone**: the core, the masters and slaves, and the transports are a directory, a header and a library target each (see [Three layers](#three-layers-use-as-much-as-you-need))
-- **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code
+- **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code; the TCP and UDP ones and the TCP server also run on an ESP32 (ESP-IDF)
+- **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.5 kB of flash and 720 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
 - **Ready-made TCP server**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter
 - **Made for links that fail**: a TCP transport that notices a dead peer and connects again by itself, RS-485 direction control on serial ports, and a trace of every frame with counters of what went wrong, on masters, slaves and the core alike
 - **Modbus RTU Support**: Full RTU frame encoding/decoding with CRC-16 verification
@@ -31,7 +32,7 @@ Everything that is Modbus lives in a portable core that performs no I/O. The blo
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
-│ 3. Transports (optional; Linux, macOS, BSD, Windows)                      │
+│ 3. Transports (optional; Linux, macOS, BSD, Windows; sockets: ESP-IDF)    │
 │    TcpTransport, UdpTransport, SerialTransport, TcpServer                 │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 2. Blocking masters and slaves (C++17)                                    │
@@ -47,14 +48,14 @@ Everything that is Modbus lives in a portable core that performs no I/O. The blo
 | | 1. Core | 2. Masters and slaves | 3. Transports |
 |---|---|---|---|
 | You get | All of Modbus as bytes in, bytes out: no I/O, heap, threads or clock | `master.ReadHoldingRegisters(...)` that waits for the answer; slaves with registers | Sockets, serial ports and a TCP server: complete programs |
-| Use it when | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, your own data storage | You have threads and a way to wait for bytes, but your own I/O (an RTOS, a vendor's driver, TLS, a radio) | You have Linux, macOS or Windows and want it to just work |
+| Use it when | Microcontrollers, RTOS tasks, event loops, async frameworks, older compilers, your own data storage | You have threads and a way to wait for bytes, but your own I/O (an RTOS, a vendor's driver, TLS, a radio) | You have Linux, macOS or Windows and want it to just work; or an ESP32, for TCP and UDP |
 | Include | `super_modbus/core/core.hpp` | `super_modbus/super_modbus.hpp` | `super_modbus/transports.hpp` |
 | CMake target | `super-modbus::core` | `super-modbus::super-modbus` | `super-modbus::transports` |
 | pkg-config | `super-modbus-core` | `super-modbus` | `super-modbus-transports` |
 | Headers | `include/super_modbus/core/` | `include/super_modbus/blocking/` | `include/super_modbus/transports/` |
 | Sources | none: header-only | `src/blocking/` | `src/transports/` |
 | Needs | C++11 | C++17 and layer 1 | an operating system and layers 1 and 2 |
-| Examples | `examples/core/` | `examples/blocking/` | `examples/transports/` |
+| Examples | `examples/core/`, `examples/platforms/cortex-m/` | `examples/blocking/` | `examples/transports/`, `examples/platforms/esp32/` |
 
 Each header and target brings the layers below it along, so one include and one target is all a program names. The core does not depend on anything outside its directory: to use it without CMake, or in a firmware project, copy `include/super_modbus/core/` and include `core.hpp`.
 
@@ -528,6 +529,8 @@ make
 
 [`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and how to write a transport of your own. The blocking examples build wherever the transports do (Linux, macOS, Windows); `example_event_loop` and `example_core_tcp_server` run their own `poll()` loop and are built on Linux only. The examples are sorted by layer (`examples/core/`, `examples/blocking/`, `examples/transports/`); `tools/` holds the programs that the test scripts run against other Modbus software.
 
+`examples/platforms/` holds complete firmware projects, each with its own build and README: [`cortex-m`](examples/platforms/cortex-m/) is an RTU server on a Cortex-M3 without an operating system (6.5 kB of flash, 720 bytes of RAM, on the core alone), and [`esp32`](examples/platforms/esp32/) is an ESP-IDF project with a Modbus TCP server over Wi-Fi and an RTU server on the USB port. CI runs both in emulators.
+
 ## Testing
 
 ### Unit Tests
@@ -570,6 +573,8 @@ mkdir -p found && ./build-fuzz/fuzz/fuzz_server -max_total_time=60 found fuzz/co
 `fuzz/corpus` holds, for each target, a small set of inputs that reaches everything the fuzzers have reached so far (about 320 files, 50 KB). Fuzzing starts from it, in CI for a minute per target on every push. The ordinary tests replay it too (`ctest -R FuzzCorpus`), without libFuzzer, so every compiler and platform that runs the tests also runs these inputs and the checks the targets make on each. After changing what the library parses, `scripts/update_fuzz_corpus.sh` fuzzes for a while and reduces the corpus again.
 
 ### Interoperability
+
+[INTEROP.md](INTEROP.md) lists what the library has been tested against, in CI and by hand, and has the checklist for the checks that need hardware.
 
 `scripts/test_interop_pymodbus.py` runs this library against [pymodbus](https://github.com/pymodbus-dev/pymodbus), an independent implementation, in both directions over TCP and over RTU on virtual serial ports. It also sends the TCP server split, pipelined and simultaneous requests through plain sockets.
 
@@ -768,16 +773,6 @@ bash scripts/test_master_comprehensive.sh
 - Master tests: `bash scripts/test_master_comprehensive.sh`
 - Interoperability with pymodbus: `scripts/test_interop_pymodbus.py` (see above)
 
-### Run CI locally
-
-To run the same checks as CI (format, build, tests, E2E) locally:
-
-```bash
-./scripts/ci-local.sh
-```
-
-Options: `--no-e2e` (skip TCP E2E), `--no-rtu-e2e` (skip RTU mbpoll script), `--clang-tidy` (run clang-tidy), `--release` (also run Release build). See `./scripts/ci-local.sh --help`.
-
 ## Troubleshooting
 
 ### Build Issues
@@ -816,21 +811,6 @@ sudo usermod -a -G dialout $USER
 - **Every request times out after a device restarted**: see "Staying connected over TCP"
 - **Wrong Slave ID**: Ensure Modbus Poll slave ID matches your slave configuration
 
-## Code Coverage
-
-CI measures line coverage of the test suite and reports it to Codecov. To generate the report locally (needs `lcov`):
-
-```bash
-mkdir -p build-cov && cd build-cov
-cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DCOVERAGE=ON -DBUILD_EXAMPLES=ON
-make -j$(nproc)
-make coverage-super_modbus_tests
-# HTML report: build-cov/coverage-super_modbus_tests/index.html
-# Summary: lcov --list build-cov/filtered-super_modbus_tests.info
-```
-
-The target works with GCC (using `gcov`) and Clang (using `llvm-cov`), and with lcov 1.x and 2.x. The report leaves out system headers and GoogleTest.
-
 ## Versions and stability
 
 Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and [CHANGELOG.md](CHANGELOG.md) records every change. `SUPER_MODBUS_VERSION` and `SUPER_MODBUS_VERSION_MAJOR`, `_MINOR` and `_PATCH` (`super_modbus/core/version.hpp`) say which version a program is compiled against.
@@ -845,7 +825,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and 
 
 **From 1.0 on:** the API changes incompatibly only with a new major version, and what is to be removed is marked deprecated for at least one minor version first. Shared libraries of the same major version can replace each other.
 
-**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, Apple Clang on macOS, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); and the core as freestanding C++11 for Cortex-M0 and AVR. Other compilers may well work; those listed are the ones known to.
+**What it is built and tested with.** CI builds and tests every change with GCC 9 to 14 and Clang 14 to 18 on Linux, MSVC on Windows, Apple Clang on macOS, MinGW-w64 (cross-compiled) and on a big-endian machine (s390x); the core as freestanding C++11 for Cortex-M0 and AVR, and as firmware on an emulated Cortex-M3 that has to stay within a flash and RAM budget; and the library with its TCP server as an ESP-IDF 5.5 component, built for the ESP32-S3 and run on an emulated ESP32. Other compilers may well work; those listed are the ones known to.
 
 ## Upgrading from 0.2
 
@@ -879,43 +859,7 @@ Version 0.2 changes the API in a few places:
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Ensure all tests pass: `cd build && ctest`
-5. Run code formatting: `clang-format -i <files>`. CI checks with clang-format 21.1.8 (the version in `.clang-format-version`), and other versions format some code differently; `pipx install clang-format==21.1.8` or `python -m pip install clang-format==21.1.8` gets you the same one.
-6. Submit a pull request
-
-### Git Hooks (Recommended)
-
-The repository includes git hooks to automatically check code formatting before commits and pushes. To install them:
-
-```bash
-./scripts/setup-git-hooks.sh
-```
-
-It makes git run the hooks in `.githooks` (`git config core.hooksPath .githooks`):
-
-- **pre-commit hook**: formats the staged C++ files and stages them again
-- **pre-push hook**: refuses a push with C++ files that are not formatted, in the commits the remote does not have yet
-
-Both do so only with the clang-format version the repository is formatted with. With another version, or none, they say so and leave the check to CI, because another version would complain about, or change, files that are fine. If a hook reports the wrong version although you installed the right one, the old one comes first on your `PATH` (`where clang-format` on Windows, `which -a clang-format` elsewhere).
-
-To bypass hooks (not recommended):
-
-```bash
-git commit --no-verify
-git push --no-verify
-```
-
-## Releasing
-
-Changes are recorded in [CHANGELOG.md](CHANGELOG.md). To release the version that `CMakeLists.txt` names:
-
-1. Give the version's section of `CHANGELOG.md` its date: `## [x.y.z] - date`. `scripts/check_version.sh` checks that the version is the same everywhere, and CI runs it.
-2. Tag that commit on `main` and push the tag, not a release made on github.com: `git tag vx.y.z && git push origin vx.y.z`.
-
-The tag starts `.github/workflows/release.yml`, which checks the tag against both files, builds and tests, creates the GitHub release with that changelog section as its notes, and publishes the API documentation to GitHub Pages. Publishing needs two settings once: Pages enabled with "GitHub Actions" as the source (Settings > Pages), and a tag rule `v*` under "Deployment branches and tags" of the environment `github-pages` (Settings > Environments), which otherwise allows the default branch only. `scripts/build_docs.sh` generates the same documentation locally into `docs/html`.
+[CONTRIBUTING.md](CONTRIBUTING.md) has what a change needs, the design rules the library keeps to, how to run the checks CI runs, the git hooks, and how a release is made. Security reports: [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -1,6 +1,7 @@
 #include "os_socket.hpp"
 #include <chrono>
 #include <climits>
+#include <cstdlib>
 
 namespace supermb {
 namespace detail {
@@ -181,6 +182,46 @@ uint16_t LocalPort(OsSocket socket) {
     return ntohs(reinterpret_cast<const sockaddr_in6 *>(&address)->sin6_port);
   }
   return 0;
+}
+
+bool NumericAddress(const sockaddr_storage &address, OsSockLen size, std::string &host, uint16_t &port) {
+#ifdef NI_NUMERICHOST
+  char name[NI_MAXHOST] = "";
+  char service[NI_MAXSERV] = "";
+  if (::getnameinfo(reinterpret_cast<const sockaddr *>(&address), size, name, sizeof(name), service, sizeof(service),
+                    NI_NUMERICHOST | NI_NUMERICSERV) != 0) {
+    return false;
+  }
+  host = name;
+  port = static_cast<uint16_t>(std::strtoul(service, nullptr, 10));
+  return true;
+#else
+  // lwIP (ESP-IDF, ...) has no getnameinfo()
+  (void)size;
+  if (address.ss_family == AF_INET) {
+    const auto *ipv4 = reinterpret_cast<const sockaddr_in *>(&address);
+    char name[16] = "";
+    if (inet_ntop(AF_INET, &ipv4->sin_addr, name, sizeof(name)) == nullptr) {
+      return false;
+    }
+    host = name;
+    port = ntohs(ipv4->sin_port);
+    return true;
+  }
+#ifdef INET6_ADDRSTRLEN
+  if (address.ss_family == AF_INET6) {
+    const auto *ipv6 = reinterpret_cast<const sockaddr_in6 *>(&address);
+    char name[INET6_ADDRSTRLEN] = "";
+    if (inet_ntop(AF_INET6, &ipv6->sin6_addr, name, sizeof(name)) == nullptr) {
+      return false;
+    }
+    host = name;
+    port = ntohs(ipv6->sin6_port);
+    return true;
+  }
+#endif
+  return false;
+#endif
 }
 
 Addresses::Addresses(const std::string &host, uint16_t port, int socket_type, bool passive) {

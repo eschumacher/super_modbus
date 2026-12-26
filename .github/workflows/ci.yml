@@ -125,6 +125,7 @@ jobs:
           }
         else
           # Fallback: manually specify include paths, exclude build directories
+          # (and the ESP32 example, which cannot be read without ESP-IDF's headers; its own job compiles it)
           cppcheck --enable=all --error-exitcode=1 \
             -I include/ \
             --suppress=missingIncludeSystem \
@@ -143,6 +144,7 @@ jobs:
             --inline-suppr \
             --std=c++17 \
             -i build/ \
+            -i examples/platforms/esp32 \
             src/ include/ test/ examples/ tools/ || {
             echo "cppcheck found issues"
             exit 1
@@ -747,6 +749,54 @@ jobs:
     - name: Run the tests and replay the fuzz corpus
       run: ctest --test-dir build-s390x --output-on-failure -j$(nproc) --timeout 300
 
+  # The core as a complete firmware: built for a Cortex-M3, run in QEMU, spoken Modbus to, and held to a size budget
+  firmware:
+    name: Firmware (Cortex-M3 in QEMU, size budget)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake gcc-arm-none-eabi libstdc++-arm-none-eabi-newlib qemu-system-arm
+
+    - name: Build
+      run: |
+        cmake -S examples/platforms/cortex-m -B build-cortex-m
+        cmake --build build-cortex-m
+
+    - name: Flash and RAM within the budget, and Modbus over the emulated UART
+      run: ctest --test-dir build-cortex-m --output-on-failure
+
+  # The library as an ESP-IDF component: built for the ESP32-S3, and run on an emulated ESP32, where real Modbus TCP
+  # clients talk to the TCP server on the chip's own network stack (lwIP on FreeRTOS)
+  esp32:
+    name: ESP32 (ESP-IDF build, Modbus TCP in QEMU)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.7
+    defaults:
+      run:
+        shell: bash
+        working-directory: examples/platforms/esp32
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Build for the ESP32-S3, with Modbus RTU on the USB port
+      run: |
+        . "$IDF_PATH/export.sh"
+        idf.py -B build-rtu -D SDKCONFIG=build-rtu/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.rtu" build
+
+    - name: Build for the emulated ESP32
+      run: |
+        . "$IDF_PATH/export.sh"
+        idf.py -B build-qemu -D SDKCONFIG=build-qemu/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.qemu build
+
+    - name: Modbus TCP clients against the firmware in QEMU
+      run: |
+        . "$IDF_PATH/export.sh"
+        python3 test_in_qemu.py --build-dir build-qemu
+
   # Random input against everything that parses bytes from the wire, with ASan and UBSan watching
   fuzz:
     name: Fuzzing (libFuzzer)
@@ -957,7 +1007,8 @@ jobs:
     needs: [
       format-check, clang-tidy, cppcheck, test-gcc, test-clang,
       integration-tests, build-examples, release-build, sanitizers, thread-sanitizer,
-      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, big-endian, fuzz, portability,
+      codeql-analysis, warnings-as-errors, build-matrix, platforms, mingw, big-endian, firmware, esp32, fuzz,
+      portability,
       markdown-lint, dependency-scan, package-test,
       spell-check, license-check, benchmarks, documentation, dynamic-analysis
     ]

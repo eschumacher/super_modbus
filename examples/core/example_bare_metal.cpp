@@ -8,6 +8,9 @@
  *
  *   ./example_bare_metal
  *
+ * examples/platforms/cortex-m is the same code on a microcontroller: it builds this file without the simulation,
+ * adds the board's side, and runs the firmware on a Cortex-M3 in QEMU.
+ *
  * How the pieces fit:
  *
  *   UART receive interrupt  ->  ring buffer  ->  main loop  ->  ServerSession::Process()  ->  UART transmit
@@ -152,6 +155,10 @@ void ModbusPoll() {
 // On the PC: a simulation of the board, a master and the wire between them
 // =====================================================================================================================
 
+// A real board leaves this half out: examples/platforms/cortex-m builds this file with the macro defined, adds the
+// board's three pieces, and runs the result on a Cortex-M3.
+#ifndef SUPER_MODBUS_EXAMPLE_ON_TARGET
+
 #include <stdio.h>
 
 namespace {
@@ -215,3 +222,5 @@ int main() {
   printf(ok ? "All exchanges went as expected.\n" : "Something went wrong.\n");
   return ok ? 0 : 1;
 }
+
+#endif  // SUPER_MODBUS_EXAMPLE_ON_TARGET

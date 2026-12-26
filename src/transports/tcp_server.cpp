@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
-#include <cstdlib>
 #include <vector>
 #include "os_socket.hpp"
 #include "super_modbus/blocking/slave.hpp"
@@ -141,13 +140,10 @@ void TcpServer::Impl::Accept(Clock::time_point now) {
       return;  // nobody else is waiting
     }
     if (accept != nullptr) {
-      char host[NI_MAXHOST] = "";
-      char service[NI_MAXSERV] = "";
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      const int failed = ::getnameinfo(reinterpret_cast<const sockaddr *>(&address), size, host, sizeof(host), service,
-                                       sizeof(service), NI_NUMERICHOST | NI_NUMERICSERV);
+      std::string host;
+      uint16_t port = 0;
       // A client whose address cannot be told is not let in by guesswork
-      if (failed != 0 || !accept(accept_context, host, static_cast<uint16_t>(std::strtoul(service, nullptr, 10)))) {
+      if (!detail::NumericAddress(address, size, host, port) || !accept(accept_context, host.c_str(), port)) {
         detail::CloseOsSocket(socket);
         ++stats.refused;
         continue;

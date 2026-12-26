@@ -4,6 +4,29 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
+## [Unreleased]
+
+### Added
+
+- **`examples/platforms/cortex-m`**: the core as a complete firmware for a Cortex-M3 without an operating system or
+  a vendor library: the RTU server of `examples/core/example_bare_metal.cpp`, unchanged, with the board's side
+  (UART and timer interrupts), start-up code and a linker script. 6.5 kB of flash and 720 bytes of RAM. CI builds
+  it, holds it to a flash and RAM budget, and runs it in QEMU, where a test exchanges Modbus frames with it over
+  the emulated UART.
+- **`examples/platforms/esp32`**: an ESP-IDF project for the ESP32-S3 and the other ESP32s with Wi-Fi: a Modbus
+  TCP server over Wi-Fi with `TcpServer`, and optionally a Modbus RTU server on the chip's USB port. It contains
+  the library as an ESP-IDF component to copy into a project. CI builds it for the ESP32-S3 and runs it on an
+  emulated ESP32, where Modbus TCP clients and the library's own master talk to it on the chip's network stack.
+- **The TCP and UDP transports and `TcpServer` build and run on ESP-IDF** (lwIP), as they do on Linux, macOS and
+  Windows. `SerialTransport` does not: it is for the serial ports of those three.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability, what counts as one, and what Modbus itself leaves
+  open. [CONTRIBUTING.md](CONTRIBUTING.md): what a change needs and the rules the library keeps to, with the build,
+  formatting, git hook and release instructions that were in the README.
+- [INTEROP.md](INTEROP.md): what the library has been tested against, in CI and by hand, and a checklist for the
+  checks that need hardware.
+- A test that `TcpServer` turns keepalive on for the connections it accepts, with the times given to
+  `SetKeepAlive()`
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -214,4 +237,5 @@ Never tagged.
 
 The first version. Never tagged.
 
+[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

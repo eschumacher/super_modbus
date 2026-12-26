@@ -92,6 +92,13 @@ change the API; the "Changed" and "Removed" sections say how.
 - The fuzz targets `fuzz_frames` and `fuzz_client`. `fuzz_blocking` fuzzes the blocking masters and slaves, and
   `fuzz_parsers` the response parsers; `fuzz_event_client` already covered the client.
 
+### Fixed
+
+- A blocking master whose timeout ran out while it was still writing the request (a long frame on a slow serial
+  line, a busy machine) reported `kTimeout` without looking whether the response had arrived. It now takes what
+  is waiting in the transport, without waiting for more, before it says how the request ended. Found when a test
+  with a 5 ms timeout failed once under Valgrind.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

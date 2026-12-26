@@ -113,7 +113,8 @@ core::Reply Exchange(core::Client<Framing, MaxPending> &client, ByteTransport &t
   std::array<uint8_t, Framing::kMaxAduSize> buffer{};
   core::Reply reply;
   client.SetTimeout(timeout_ms);
-  const core::Started started = client.Start(request, buffer, NowMs());
+  const uint32_t started_ms = NowMs();
+  const core::Started started = client.Start(request, buffer, started_ms);
   if (started.status != core::Status::kPending) {
     reply.status = started.status;
     return reply;
@@ -122,31 +123,62 @@ core::Reply Exchange(core::Client<Framing, MaxPending> &client, ByteTransport &t
       !transport.Flush()) {
     client.Abort(core::Status::kTransportError);
   }
-  for (;;) {
-    // Wait in the transport until bytes arrive or the request times out; a request that is already over (a
-    // broadcast, an abort) is due at once
-    uint32_t wait_ms = kWaitForever;
-    (void)client.NextTimeout(NowMs(), wait_ms);
-    int count = 0;
-    if (wait_ms != 0) {
-      const size_t wanted = std::min(client.BytesWanted(), buffer.size());
-      count = transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
-      if (count < 0) {
-        client.Abort(core::Status::kTransportError);
-        count = 0;
-      }
+  // Give the client what was received; true once the request has ended
+  const auto ended = [&](int count, uint32_t now_ms) {
+    if (count < 0) {
+      client.Abort(core::Status::kTransportError);
+      count = 0;
     }
     core::ByteView received(buffer.data(), static_cast<size_t>(count));
-    if (client.Poll(received, NowMs(), reply)) {
-      if (reply.status == core::Status::kFramingError) {
-        // What arrived is not Modbus. Throw away what else has already arrived with it, so that the next request
-        // starts on a clean stream. This is the only place input is discarded: a request that succeeds costs no
-        // extra read. The amount is bounded, so a peer that never stops sending cannot hold the caller here.
-        std::array<uint8_t, 256> discarded{};
-        for (int i = 0; i < 16 && transport.Read(core::ByteSpan(discarded.data(), discarded.size()), 0) > 0; ++i) {
-        }
-        client.Reset();
+    if (!client.Poll(received, now_ms, reply)) {
+      return false;
+    }
+    if (reply.status == core::Status::kFramingError) {
+      // What arrived is not Modbus. Throw away what else has already arrived with it, so that the next request
+      // starts on a clean stream. This is the only place input is discarded: a request that succeeds costs no
+      // extra read. The amount is bounded, so a peer that never stops sending cannot hold the caller here.
+      std::array<uint8_t, 256> discarded{};
+      for (int i = 0; i < 16 && transport.Read(core::ByteSpan(discarded.data(), discarded.size()), 0) > 0; ++i) {
       }
+      client.Reset();
+    }
+    return true;
+  };
+  bool found_nothing = false;  // the last thing the transport said was that nothing had arrived
+  for (;;) {
+    // Wait in the transport until bytes arrive or the request times out
+    uint32_t wait_ms = kWaitForever;
+    (void)client.NextTimeout(NowMs(), wait_ms);
+    if (wait_ms != 0) {
+      const size_t wanted = std::min(client.BytesWanted(), buffer.size());
+      const int count = transport.Read(core::ByteSpan(buffer.data(), wanted), wait_ms);
+      found_nothing = count == 0;
+      if (ended(count, NowMs())) {
+        return reply;
+      }
+      continue;
+    }
+    // Nothing to wait for. A request that is over already (a broadcast, an abort) is reported as it is.
+    if (ended(0, started_ms)) {
+      return reply;
+    }
+    // Otherwise the time is up. If the transport has not just been found empty, a response may be waiting in it:
+    // writing the request can take the whole time (a long frame on a slow serial line, a busy machine), and that
+    // is no reason to call a device silent whose answer has arrived. So take what is there, without waiting and
+    // without the clock running on, before saying how the request ended. The amount is bounded, as above.
+    for (size_t budget = found_nothing ? 0 : 2 * buffer.size(); budget > 0;) {
+      const size_t wanted = std::min({client.BytesWanted(), buffer.size(), budget});
+      const int count = transport.Read(core::ByteSpan(buffer.data(), wanted), 0);
+      if (count == 0) {
+        break;
+      }
+      if (ended(count, started_ms)) {
+        return reply;
+      }
+      budget -= static_cast<size_t>(std::max(count, 1));
+    }
+    found_nothing = true;
+    if (ended(0, NowMs())) {
       return reply;
     }
   }

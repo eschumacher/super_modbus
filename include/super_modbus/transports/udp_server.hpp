@@ -44,6 +44,37 @@ struct UdpClient {
   uint16_t port;        ///< The port it was sent from, and the reply goes to
 };
 
+/**
+ * @brief Where a datagram came from, as the operating system has it: what a reply that is sent later is addressed
+ *        with. The server fills it in; there is nothing in it to read.
+ */
+struct UdpAddress {
+  uint8_t bytes[28];  ///< Room for an IPv6 socket address
+  uint8_t size;       ///< 0: nowhere
+};
+
+/** @brief What a reply that UdpServer::Reply() sends later needs of its request. */
+struct UdpRequestId {
+  UdpAddress from;          ///< Where the request came from
+  core::RequestId request;  ///< Its unit id, transaction id and function code
+};
+
+/** @brief A request as the function given to UdpServer::SetOnRequest() sees it. */
+struct UdpRequest {
+  UdpClient client;         ///< Who sent it
+  UdpAddress from;          ///< The same, to keep
+  uint8_t unit_id;          ///< As the client wrote it
+  uint16_t transaction_id;  ///< As the client wrote it
+  uint8_t function_code;    ///< The first byte of `pdu`
+  core::ByteView pdu;       ///< The function code, then its data. Valid during the call only
+  bool known;               ///< A unit of this server answers to this id
+
+  /** @brief What to keep of a request that is answered later. */
+  [[nodiscard]] UdpRequestId Id() const noexcept {
+    return UdpRequestId{from, core::RequestId{unit_id, transaction_id, function_code}};
+  }
+};
+
 /** @brief What a UdpServer has received and sent. */
 struct UdpServerStats {
   uint64_t datagrams;  ///< Received, whatever was in them
@@ -65,6 +96,13 @@ struct UdpServerStats {
  */
 class UdpServer {
  public:
+  /** @brief Asked about every request before a unit sees it; see SetOnRequest(). */
+  // NOLINTNEXTLINE(modernize-use-using): the form the core uses, which is also C++03
+  typedef core::RequestDecision (*RequestFunction)(void *context, const UdpRequest &request);
+  /** @brief Shown every reply before it is sent, to change it; see SetOnSend(). */
+  // NOLINTNEXTLINE(modernize-use-using)
+  typedef void (*SendFunction)(void *context, const UdpClient &client, core::ByteSpan frame, size_t &size);
+
   /**
    * @brief A server that answers for no unit yet: give it its units with AddUnit().
    * @param order Byte order of register values on the wire; big-endian is what Modbus specifies
@@ -140,10 +178,52 @@ class UdpServer {
 
   /**
    * @brief Who sent the datagram that is being answered: for a trace function and for your data model, which are
-   *        called from inside Poll().
+   *        called from inside Poll(). Inside Reply(), whom the reply goes to.
    * @return null outside of that
    */
   [[nodiscard]] const UdpClient *CurrentClient() const noexcept;
+
+  /**
+   * @brief Have `function` asked about every request before a unit sees it. It returns what is to be done:
+   *
+   *     core::RequestDecision::Execute()       go on as if nobody had asked
+   *     core::RequestDecision::Refuse(code)    answer with this exception, also for a unit that is not here
+   *     core::RequestDecision::Ignore()        do nothing and send nothing
+   *     core::RequestDecision::Later()         send nothing now: Reply() or ReplyException() answers it later
+   *
+   * As for TcpServer: to log who asks for what, to let only some clients write, and to pass a request on to
+   * something that takes its time without keeping the other clients waiting. Of the server, the function may call
+   * CurrentClient(), Reply() and ReplyException() only: to answer a request itself at once, it calls Reply() and
+   * returns Later(). A null function, the default, has every request carried out.
+   */
+  void SetOnRequest(RequestFunction function, void *context = nullptr) noexcept;
+
+  /**
+   * @brief Answer a request that the function given to SetOnRequest() put off.
+   *
+   * Call it from the thread that calls Poll(); a thread that has the answer hands it over and calls Wake(). The
+   * server does not keep track of what it put off: every call sends a reply, to the address the request came
+   * from, whether or not anyone still listens there.
+   *
+   * @param to What UdpRequest::Id() gave for the request
+   * @param pdu The response PDU: the function code, then its data
+   * @return false if the server is not open, the request has no address to answer to, the PDU is empty or too
+   *         long, or the system did not take the datagram
+   */
+  bool Reply(const UdpRequestId &to, core::ByteView pdu);
+  /** @brief The same, for a request that turned out to fail: an exception response. */
+  bool ReplyException(const UdpRequestId &to, ExceptionCode code);
+
+  /**
+   * @brief Have `function` shown every reply just before it is sent, to change it: a tool for testing clients
+   *        against a server that misbehaves. A server that behaves does not need it.
+   *
+   * `frame` holds the frame in its first `size` bytes, and has room for core::MbapFraming::kMaxAduSize. The
+   * function may change the bytes and `size`; with a size of 0 nothing is sent. What it leaves is sent as it is,
+   * and is what a trace function sees. The counters count the reply the server made, whatever became of it. Of
+   * the server, the function may call CurrentClient() only.
+   */
+  void SetOnSend(SendFunction function, void *context = nullptr) noexcept;
 
   /**
    * @brief Have `function` told every datagram that arrives and every reply that is sent. A null function, the

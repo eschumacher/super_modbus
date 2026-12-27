@@ -16,7 +16,13 @@ change the API; the "Changed" and "Removed" sections say how.
 - **`UdpServer`** (`super_modbus/transports/udp_server.hpp`): a Modbus server on a UDP port, for one unit or
   many, that answers every datagram where it came from. `Bind()`, `Poll()`, `Wake()` and `CanWake()`,
   `AddUnit()` and `RemoveUnit()`, `CurrentClient()` (the sender's address and port, as `UdpClient`),
-  `SetTrace()`, `Counters()` and `Stats()` (`UdpServerStats`). It has no request function yet.
+  `SetTrace()`, `Counters()` and `Stats()` (`UdpServerStats`).
+- **`UdpServer` asks before it answers, and can answer later**, as `TcpServer` does: `SetOnRequest()` has a
+  function asked about every request (`UdpRequest`), which returns `Execute()`, `Refuse(exception)`, `Ignore()` or
+  `Later()`; `Reply()` and `ReplyException()` answer a request that was put off, at the address it came from
+  (`UdpRequestId`, from `UdpRequest::Id()`); and `SetOnSend()` shows every reply before it is sent, to change or
+  drop it, for testing clients against a server that misbehaves. `Poll()` counts a request that was put off among
+  those it served.
 - `examples/transports/example_udp_server.cpp`, and `example_tcp_server [port] rtu` for RTU over TCP. pymodbus
   is run against both in CI, and the latency benchmark has a row for each.
 - **Several units behind one server.** A server answers for any number of unit ids, each with data of its own:

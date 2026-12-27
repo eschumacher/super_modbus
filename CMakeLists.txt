@@ -86,6 +86,7 @@ if (SUPER_MODBUS_TRANSPORTS AND (WIN32 OR UNIX))
         src/transports/os_socket.cpp
         src/transports/tcp_server.cpp
         src/transports/tcp_transport.cpp
+        src/transports/udp_server.cpp
         src/transports/udp_transport.cpp
     )
     if (WIN32)
@@ -191,7 +192,8 @@ if (BUILD_EXAMPLES)
 
     if (SUPER_MODBUS_HAS_TRANSPORTS)
         # examples/transports: complete programs on the library's own sockets and serial ports
-        set(SUPER_MODBUS_TRANSPORT_EXAMPLES example_master example_slave example_tcp_server example_tcp_units)
+        set(SUPER_MODBUS_TRANSPORT_EXAMPLES
+            example_master example_slave example_tcp_server example_tcp_units example_udp_server)
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND SUPER_MODBUS_TRANSPORT_EXAMPLES example_gateway)  # shows itself on a pseudo-terminal
         endif()

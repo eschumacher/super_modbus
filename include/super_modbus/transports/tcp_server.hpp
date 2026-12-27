@@ -30,6 +30,11 @@
  *     supermb::TcpServer server;
  *     server.AddUnit(1, pump);                      // a core::DataModel each, or a slave: server.AddUnit(slave)
  *     server.AddUnit(2, tank);
+ *
+ * RTU over TCP, the frames of a serial line on a TCP connection, as serial-to-Ethernet converters and some gateways
+ * and masters speak it:
+ *
+ *     server.SetFraming(supermb::TcpFraming::kRtu);
  */
 
 namespace supermb {
@@ -56,6 +61,17 @@ struct TcpClient {
   uint16_t port;        ///< The port at the client's end
 };
 
+/** @brief Which frames a TcpServer reads and writes. */
+enum class TcpFraming : uint8_t {
+  kMbap,  ///< Modbus TCP: every frame has a header with a transaction id and its length
+  /**
+   * RTU over TCP: unit id, PDU and CRC, as on a serial line. A frame is found by its function code and its CRC, so
+   * bytes that are not Modbus are skipped, not a reason to disconnect; unit id 0 is a broadcast, which every unit
+   * carries out and nobody answers.
+   */
+  kRtu,
+};
+
 /** @brief Why a client of a TcpServer is no longer connected. */
 enum class TcpDisconnect : uint8_t {
   kClosed,     ///< The client ended the connection, or it failed
@@ -76,7 +92,7 @@ struct TcpRequestId {
 struct TcpRequest {
   TcpClient client;         ///< Who sent it
   uint8_t unit_id;          ///< As the client wrote it
-  uint16_t transaction_id;  ///< As the client wrote it
+  uint16_t transaction_id;  ///< As the client wrote it; 0 with RTU framing, which has none
   uint8_t function_code;    ///< The first byte of `pdu`
   core::ByteView pdu;       ///< The function code, then its data. Valid during the call only
   bool known;               ///< A unit of this server answers to this id
@@ -95,7 +111,8 @@ struct TcpRequest {
  * waits in the operating system for all clients at once and returns as soon as it has served what arrived, so a
  * request is answered the moment it comes in, however long the wait it was given.
  *
- * A client that sends something other than Modbus TCP is disconnected. One that stops reading its replies holds up
+ * A client that sends something other than Modbus TCP is disconnected (with RTU framing, what is not a frame is
+ * skipped: see TcpFraming). One that stops reading its replies holds up
  * nobody else: its replies wait, no more of its requests are read, and it is disconnected if that lasts.
  *
  * **Who is asking.** Every client has a number and an address (TcpClient). The functions given to SetAccept(),
@@ -238,8 +255,15 @@ class TcpServer {
   void SetWriteTimeout(uint32_t timeout_ms) noexcept;
 
   /**
+   * @brief Speak Modbus TCP (the default) or RTU over TCP. A client keeps the framing the server had when it
+   *        connected, so call this before Listen().
+   */
+  void SetFraming(TcpFraming framing) noexcept;
+  [[nodiscard]] TcpFraming GetFraming() const noexcept;
+
+  /**
    * @brief Answer requests for every unit id, not only this server's, 0 and 255. With several units it does
-   *        nothing: each answers to its own id.
+   *        nothing: each answers to its own id. Nor with RTU framing, where a unit id is an address on a line.
    */
   void SetAcceptAnyUnitId(bool accept) noexcept;
 

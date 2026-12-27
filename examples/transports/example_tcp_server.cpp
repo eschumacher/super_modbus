@@ -2,7 +2,8 @@
  * @file example_tcp_server.cpp
  * @brief A Modbus TCP server for many clients at once, in a dozen lines: TcpServer does the sockets
  *
- *   ./example_tcp_server [port] [trace]       (default port 5502; "trace" prints every frame)
+ *   ./example_tcp_server [port] [trace] [rtu]     (default port 5502; "trace" prints every frame; "rtu" takes
+ *                                                  RTU frames over TCP, as serial device servers pass them on)
  *
  * One thread, no sleeps: Poll() waits in the operating system for all clients at once, answers what comes in and
  * returns, and between two calls the program updates its own values. It waits without a time limit; Ctrl+C wakes
@@ -37,7 +38,12 @@ void OnSignal(int /*signal*/) {
 
 int main(int argc, const char *argv[]) {
   const auto port = static_cast<uint16_t>(argc > 1 ? std::atoi(argv[1]) : 5502);
-  const bool trace = argc > 2 && std::strcmp(argv[2], "trace") == 0;
+  bool trace = false;
+  bool rtu = false;
+  for (int i = 2; i < argc; ++i) {
+    trace = trace || std::strcmp(argv[i], "trace") == 0;
+    rtu = rtu || std::strcmp(argv[i], "rtu") == 0;
+  }
 
   // What the server publishes: holding registers and coils that clients may write, and values of its own
   supermb::TcpSlave slave(1);
@@ -50,6 +56,9 @@ int main(int argc, const char *argv[]) {
   supermb::TcpServer server(slave);
   server.SetMaxClients(64);          // one more, and the client that has been silent the longest makes room
   server.SetIdleTimeout(5 * 60000);  // clients that ask nothing for five minutes are disconnected
+  if (rtu) {
+    server.SetFraming(supermb::TcpFraming::kRtu);  // the one line it takes; unit 1 answers, as on a serial line
+  }
   supermb::TracePrinter printer(stderr);
   if (trace) {
     server.SetTrace(&supermb::TracePrinter::Trace, &printer);
@@ -61,7 +70,8 @@ int main(int argc, const char *argv[]) {
   g_server = &server;
   (void)std::signal(SIGINT, OnSignal);
   (void)std::signal(SIGTERM, OnSignal);
-  (void)std::printf("Modbus TCP server on port %u. Ctrl+C to stop.\n", static_cast<unsigned>(server.Port()));
+  (void)std::printf("Modbus %s server on port %u. Ctrl+C to stop.\n", rtu ? "RTU over TCP" : "TCP",
+                    static_cast<unsigned>(server.Port()));
   (void)std::fflush(stdout);
 
   uint32_t served = 0;

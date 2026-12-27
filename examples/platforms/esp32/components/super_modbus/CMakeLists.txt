@@ -16,6 +16,7 @@ idf_component_register(
         "${SUPER_MODBUS_ROOT}/src/transports/os_socket.cpp"
         "${SUPER_MODBUS_ROOT}/src/transports/tcp_server.cpp"
         "${SUPER_MODBUS_ROOT}/src/transports/tcp_transport.cpp"
+        "${SUPER_MODBUS_ROOT}/src/transports/udp_server.cpp"
         "${SUPER_MODBUS_ROOT}/src/transports/udp_transport.cpp"
     INCLUDE_DIRS "${SUPER_MODBUS_ROOT}/include"
     PRIV_INCLUDE_DIRS "${SUPER_MODBUS_ROOT}/src"

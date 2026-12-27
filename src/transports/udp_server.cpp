@@ -1,6 +1,8 @@
 #include "super_modbus/transports/udp_server.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <string>
 #include "os_socket.hpp"
 #include "super_modbus/blocking/slave.hpp"
@@ -16,6 +18,18 @@ using detail::OsSocket;
 
 constexpr size_t kDatagramSize = 512;  // more than the largest Modbus frame
 constexpr int kDatagramsPerPoll = 64;  // so that a flood of datagrams does not keep Poll() from returning
+
+static_assert(sizeof(sockaddr_in6) <= sizeof(UdpAddress().bytes), "UdpAddress has to hold an IPv6 socket address");
+
+/** @brief The address to keep for a reply that is sent later; of size 0 if it is of a kind that does not fit. */
+UdpAddress Kept(const sockaddr_storage &address, detail::OsSockLen size) {
+  UdpAddress kept{};
+  if (size > 0 && static_cast<size_t>(size) <= sizeof(kept.bytes)) {
+    std::memcpy(kept.bytes, &address, static_cast<size_t>(size));
+    kept.size = static_cast<uint8_t>(size);
+  }
+  return kept;
+}
 
 }  // namespace
 
@@ -38,7 +52,18 @@ struct UdpServer::Impl {
 
   /** @brief Take one datagram and answer it. @return false if none was waiting */
   bool Receive(int &served);
-  void Send(core::ByteView reply, const sockaddr_storage &to, detail::OsSockLen to_size);
+  /** @brief Show a reply to the send function and the trace, and send what is left of it. */
+  bool Deliver(core::ByteSpan frame, size_t size, const sockaddr_storage &to, detail::OsSockLen to_size);
+  bool Send(core::ByteView reply, const sockaddr_storage &to, detail::OsSockLen to_size);
+  /** @brief Say whose datagram is being answered, for CurrentClient(). */
+  void Serving(const sockaddr_storage &sender, detail::OsSockLen sender_size);
+  void ConfigureSession() {
+    session.SetTrace(trace != nullptr ? &Impl::OnTrace : nullptr, this);
+    session.SetOnRequest(on_request != nullptr ? &Impl::OnRequest : nullptr, this);
+  }
+
+  static void OnTrace(void *impl, const core::TraceEvent &event);
+  static core::RequestDecision OnRequest(void *impl, const core::RequestInfo &request);
 
   detail::UnitList units;
   ByteOrder order;
@@ -50,10 +75,65 @@ struct UdpServer::Impl {
 
   std::string address;  // of the sender of the datagram being answered: what `client.address` points to
   UdpClient client{"", 0};
+  UdpAddress from{};  // the same sender, as the system has it
   bool serving{false};
+
+  core::TraceFunction trace{nullptr};
+  void *trace_context{nullptr};
+  RequestFunction on_request{nullptr};
+  void *on_request_context{nullptr};
+  SendFunction on_send{nullptr};
+  void *on_send_context{nullptr};
 
   UdpServerStats stats{};
 };
+
+// cppcheck-suppress constParameterCallback ; the signature is the core's
+void UdpServer::Impl::OnTrace(void *impl, const core::TraceEvent &event) {
+  // What the session sends is traced by Deliver(), after the send function has had its say
+  const Impl &self = *static_cast<const Impl *>(impl);
+  if (event.kind == core::TraceKind::kReceived && self.trace != nullptr) {
+    self.trace(self.trace_context, event);
+  }
+}
+
+// cppcheck-suppress constParameterCallback ; the signature is the core's
+core::RequestDecision UdpServer::Impl::OnRequest(void *impl, const core::RequestInfo &request) {
+  const Impl &self = *static_cast<const Impl *>(impl);
+  if (self.on_request == nullptr) {
+    return core::RequestDecision::Execute();
+  }
+  const UdpRequest asked{self.client,           self.from,   request.unit_id, request.transaction_id,
+                         request.function_code, request.pdu, request.known};
+  return self.on_request(self.on_request_context, asked);
+}
+
+void UdpServer::Impl::Serving(const sockaddr_storage &sender, detail::OsSockLen sender_size) {
+  uint16_t sender_port = 0;
+  if (!detail::NumericAddress(sender, sender_size, address, sender_port)) {
+    address.clear();
+    sender_port = 0;
+  }
+  client = UdpClient{address.c_str(), sender_port};
+  from = Kept(sender, sender_size);
+  serving = true;
+}
+
+bool UdpServer::Impl::Deliver(core::ByteSpan frame, size_t size, const sockaddr_storage &to,
+                              detail::OsSockLen to_size) {
+  if (on_send != nullptr) {
+    on_send(on_send_context, client, frame, size);
+    size = std::min(size, frame.size());
+    if (size == 0) {
+      return false;
+    }
+  }
+  const core::ByteView bytes(frame.data(), size);
+  if (trace != nullptr) {
+    trace(trace_context, core::TraceEvent{core::TraceKind::kSent, bytes});
+  }
+  return Send(bytes, to, to_size);
+}
 
 bool UdpServer::Impl::Receive(int &served) {
   std::array<uint8_t, kDatagramSize> datagram{};
@@ -76,13 +156,7 @@ bool UdpServer::Impl::Receive(int &served) {
   }
   ++stats.datagrams;
 
-  uint16_t sender_port = 0;
-  if (!detail::NumericAddress(sender, sender_size, address, sender_port)) {
-    address.clear();
-    sender_port = 0;
-  }
-  client = UdpClient{address.c_str(), sender_port};
-  serving = true;
+  Serving(sender, sender_size);
 
   const core::ServerCounters before = session.Counters();
   core::ByteView in(datagram.data(), static_cast<size_t>(count));
@@ -92,15 +166,15 @@ bool UdpServer::Impl::Receive(int &served) {
   const size_t size = session.Process(in, reply);
   session.Reset();
   if (size != 0) {
-    Send(core::ByteView(reply.data(), size), sender, sender_size);
+    (void)Deliver(reply, size, sender, sender_size);
   }
   const core::ServerCounters after = session.Counters();
-  served += static_cast<int>(after.requests - before.requests);
+  served += static_cast<int>((after.requests - before.requests) + (after.deferred - before.deferred));
   serving = false;
   return true;
 }
 
-void UdpServer::Impl::Send(core::ByteView reply, const sockaddr_storage &to, detail::OsSockLen to_size) {
+bool UdpServer::Impl::Send(core::ByteView reply, const sockaddr_storage &to, detail::OsSockLen to_size) {
   for (int attempt = 0; attempt < 2; ++attempt) {
     // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API works this way
     const auto count =
@@ -108,7 +182,7 @@ void UdpServer::Impl::Send(core::ByteView reply, const sockaddr_storage &to, det
                  detail::kSendFlags, reinterpret_cast<const sockaddr *>(&to), to_size);
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     if (count >= 0) {
-      return;
+      return true;
     }
     const int error = detail::LastSocketError();
     if (!detail::IsRefused(error) && !detail::IsInterrupted(error)) {
@@ -117,6 +191,7 @@ void UdpServer::Impl::Send(core::ByteView reply, const sockaddr_storage &to, det
     // News of an earlier datagram, or a signal: this one has not been sent yet
   }
   ++stats.unsent;
+  return false;
 }
 
 UdpServer::UdpServer(ByteOrder order)
@@ -236,8 +311,61 @@ const UdpClient *UdpServer::CurrentClient() const noexcept {
   return impl_->serving ? &impl_->client : nullptr;
 }
 
+void UdpServer::SetOnRequest(RequestFunction function, void *context) noexcept {
+  impl_->on_request = function;
+  impl_->on_request_context = context;
+  impl_->ConfigureSession();
+}
+
+bool UdpServer::Reply(const UdpRequestId &to, core::ByteView pdu) {
+  Impl &impl = *impl_;
+  if (impl.socket == kNoOsSocket || to.from.size == 0 || to.from.size > sizeof(to.from.bytes)) {
+    return false;
+  }
+  std::array<uint8_t, core::MbapFraming::kMaxAduSize> frame{};
+  // Told to the trace by Deliver(), like every other reply
+  const size_t size = impl.session.EncodeReply(to.request, pdu, frame);
+  if (size == 0) {
+    return false;
+  }
+  sockaddr_storage address{};
+  std::memcpy(&address, to.from.bytes, to.from.size);
+  const auto address_size = static_cast<detail::OsSockLen>(to.from.size);
+  if (impl.serving) {
+    // The request function answers at once, or answers another request while it is asked about this one: whoever
+    // is being served stays who CurrentClient() says, so the send function is told whom this reply goes to
+    const UdpClient current = impl.client;
+    std::string text;
+    uint16_t port = 0;
+    if (!detail::NumericAddress(address, address_size, text, port)) {
+      text.clear();
+      port = 0;
+    }
+    impl.client = UdpClient{text.c_str(), port};
+    const bool sent = impl.Deliver(frame, size, address, address_size);
+    impl.client = current;
+    return sent;
+  }
+  impl.Serving(address, address_size);
+  const bool sent = impl.Deliver(frame, size, address, address_size);
+  impl.serving = false;
+  return sent;
+}
+
+bool UdpServer::ReplyException(const UdpRequestId &to, ExceptionCode code) {
+  std::array<uint8_t, 2> pdu{};
+  return Reply(to, core::ByteView(pdu.data(), core::BuildException(to.request.function_code, code, pdu)));
+}
+
+void UdpServer::SetOnSend(SendFunction function, void *context) noexcept {
+  impl_->on_send = function;
+  impl_->on_send_context = context;
+}
+
 void UdpServer::SetTrace(core::TraceFunction function, void *context) noexcept {
-  impl_->session.SetTrace(function, context);
+  impl_->trace = function;
+  impl_->trace_context = context;
+  impl_->ConfigureSession();
 }
 
 core::ServerCounters UdpServer::Counters() const noexcept {

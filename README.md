@@ -375,7 +375,7 @@ while (running) {
 }
 ```
 
-There are no connections, so nobody is accepted, limited or timed out: `CurrentClient()` gives the address and port of whoever sent the datagram that is being answered, to a trace function and to your data model. A datagram that does not hold exactly one frame is not answered. UDP may lose a datagram in either direction, and a master that hears nothing asks again, so a write can be carried out twice: that is the protocol's, not the server's. `UdpServer` has no request function yet; `examples/transports/example_udp_server.cpp` is a complete program.
+There are no connections, so nobody is accepted, limited or timed out: `CurrentClient()` gives the address and port of whoever sent the datagram that is being answered, to a trace function and to your data model. A datagram that does not hold exactly one frame is not answered. UDP may lose a datagram in either direction, and a master that hears nothing asks again, so a write can be carried out twice: that is the protocol's, not the server's. The request function, the replies that are given later and the send function work as they do for `TcpServer`: `SetOnRequest()`, `Reply()` and `ReplyException()`, `SetOnSend()`. A request that is put off is remembered by the address it came from (`UdpRequest::Id()`), and its reply is sent there. `examples/transports/example_udp_server.cpp` is a complete program.
 
 #### Staying connected over TCP
 
@@ -641,7 +641,7 @@ The test suite has over 500 tests and runs in a few seconds:
 - `test/blocking/test_facade_io.cpp`: masters and slaves talking to each other over a simulated cable
 - `test/transports/test_os_transports.cpp`: the TCP, UDP and serial transports against real sockets and pseudo-terminals
 - `test/transports/test_tcp_server.cpp`: `TcpServer` with many clients at once, with clients that misbehave, with several units, with requests that are refused, answered later or woken for, and with RTU frames
-- `test/transports/test_udp_server.cpp`: `UdpServer` with one unit and several, several clients, and datagrams that are not one frame
+- `test/transports/test_udp_server.cpp`: `UdpServer` with one unit and several, several clients, datagrams that are not one frame, and requests that are refused, answered later or changed on their way out
 - `test/transports/test_threads.cpp`: what this file says about threads, with real threads; under ThreadSanitizer (a CI job) any access the rules do not cover fails the test
 - `FuzzCorpus.*`: the fuzz targets, run over the inputs in `fuzz/corpus` (see [Fuzzing](#fuzzing))
 

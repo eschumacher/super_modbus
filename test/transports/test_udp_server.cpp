@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <gtest/gtest.h>
 #include <string>
 #include <thread>
@@ -407,4 +408,260 @@ TEST(UdpServerWake, WorksWhileTheServerIsOpen) {
   server.Close();
   EXPECT_FALSE(server.CanWake());
   EXPECT_FALSE(server.Wake());
+}
+
+namespace {
+
+/** @brief Keeps what the request function was asked, and answers what `decide` says. */
+struct Watcher {
+  struct Request {
+    std::string address;
+    uint16_t port;
+    uint8_t unit_id;
+    uint16_t transaction_id;
+    uint8_t function_code;
+    Bytes pdu;
+    bool known;
+  };
+  static core::RequestDecision Ask(void *watcher, const UdpRequest &request) {
+    Watcher &self = *static_cast<Watcher *>(watcher);
+    self.requests.push_back(Request{request.client.address, request.client.port, request.unit_id,
+                                    request.transaction_id, request.function_code,
+                                    Bytes(request.pdu.begin(), request.pdu.end()), request.known});
+    self.ids.push_back(request.Id());
+    return self.decide ? self.decide(request) : core::RequestDecision::Execute();
+  }
+
+  std::vector<Request> requests;
+  std::vector<UdpRequestId> ids;
+  std::function<core::RequestDecision(const UdpRequest &)> decide;
+};
+
+/** @brief The exception response to a request for function 3. */
+Bytes Exception(uint16_t transaction, uint8_t unit, ExceptionCode code) {
+  return Bytes{static_cast<uint8_t>(transaction >> 8),
+               static_cast<uint8_t>(transaction),
+               0,
+               0,
+               0,
+               3,
+               unit,
+               0x83,
+               static_cast<uint8_t>(code)};
+}
+
+}  // namespace
+
+TEST(UdpServerRequests, TheFunctionIsAskedAboutEveryRequestAndDecides) {
+  TwoUnits site;
+  Watcher watcher;
+  site.server.SetOnRequest(&Watcher::Ask, &watcher);
+  UdpTransport client = site.Connect();
+
+  // Nothing decided: carried out as if nobody had asked
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(7, 2)), OneRegister(7, 2, 0x2222));
+  ASSERT_EQ(watcher.requests.size(), 1U);
+  EXPECT_EQ(watcher.requests[0].address, "127.0.0.1");
+  EXPECT_EQ(watcher.requests[0].port, client.Port());
+  EXPECT_EQ(watcher.requests[0].unit_id, 2);
+  EXPECT_EQ(watcher.requests[0].transaction_id, 7);
+  EXPECT_EQ(watcher.requests[0].function_code, 3);
+  EXPECT_EQ(watcher.requests[0].pdu, (Bytes{0x03, 0, 0, 0, 1}));
+  EXPECT_TRUE(watcher.requests[0].known);
+
+  // Refused, also for a unit that is not here
+  watcher.decide = [](const UdpRequest &request) {
+    return request.known ? core::RequestDecision::Refuse(ExceptionCode::kServerDeviceBusy)
+                         : core::RequestDecision::Refuse(ExceptionCode::kGatewayPathUnavailable);
+  };
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(8, 1)), Exception(8, 1, ExceptionCode::kServerDeviceBusy));
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(9, 77)), Exception(9, 77, ExceptionCode::kGatewayPathUnavailable));
+  EXPECT_FALSE(watcher.requests[2].known);
+
+  // Ignored: nothing is done and nothing is sent
+  watcher.decide = [](const UdpRequest & /*request*/) { return core::RequestDecision::Ignore(); };
+  Tell(site.server, client, Bytes{0, 10, 0, 0, 0, 6, 2, 0x06, 0, 5, 0x12, 0x34});
+  EXPECT_EQ(site.tank.values[5], 0);
+  EXPECT_EQ(watcher.requests.size(), 4U);
+
+  const core::ServerCounters counters = site.server.Counters();
+  EXPECT_EQ(counters.requests, 3U);
+  EXPECT_EQ(counters.exceptions, 2U);
+  EXPECT_EQ(counters.ignored, 1U);
+
+  site.server.SetOnRequest(nullptr);
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(11, 1)), OneRegister(11, 1, 0x1111));
+  EXPECT_EQ(watcher.requests.size(), 4U) << "nobody is asked any more";
+}
+
+TEST(UdpServerLateReplies, ARequestIsAnsweredWhenItsAnswerIsThere) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.decide = [](const UdpRequest &request) {
+    return request.unit_id == 2 ? core::RequestDecision::Later() : core::RequestDecision::Execute();
+  };
+  site.server.SetOnRequest(&Watcher::Ask, &watcher);
+  UdpTransport slow = site.Connect();
+  UdpTransport other = site.Connect();
+
+  // Two requests are put off; a poll that put one off says that it served one
+  const Bytes first = ReadRequest(21, 2);
+  EXPECT_EQ(slow.Write(core::ByteView(first.data(), first.size())), 12);
+  int served = 0;
+  const auto start = Clock::now();
+  while (served == 0 && MsSince(start) < 10000) {
+    served = site.server.Poll(100);
+  }
+  EXPECT_EQ(served, 1);
+  Tell(site.server, slow, ReadRequest(22, 2));
+  EXPECT_EQ(site.server.Counters().deferred, 2U);
+  EXPECT_EQ(site.server.Counters().requests, 0U);
+
+  // Everyone else is served meanwhile
+  EXPECT_EQ(Ask(site.server, other, ReadRequest(1, 1)), OneRegister(1, 1, 0x1111));
+
+  // The answers, in the other order: each goes where its request came from, under its transaction id
+  ASSERT_EQ(watcher.ids.size(), 3U);
+  EXPECT_EQ(site.server.CurrentClient(), nullptr);
+  EXPECT_TRUE(site.server.ReplyException(watcher.ids[1], ExceptionCode::kGatewayTargetDeviceFailedToRespond));
+  EXPECT_EQ(ReadDatagram(slow, 5000), Exception(22, 2, ExceptionCode::kGatewayTargetDeviceFailedToRespond));
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0xAB, 0xCD}));
+  EXPECT_EQ(ReadDatagram(slow, 5000), OneRegister(21, 2, 0xABCD));
+  EXPECT_TRUE(ReadDatagram(other, 0).empty());
+  EXPECT_EQ(site.server.CurrentClient(), nullptr);
+
+  const core::ServerCounters counters = site.server.Counters();
+  EXPECT_EQ(counters.replies, 3U);
+  EXPECT_EQ(counters.exceptions, 1U);
+}
+
+TEST(UdpServerLateReplies, TheFunctionCanAnswerAtOnceItself) {
+  TwoUnits site;
+  struct Answering {
+    UdpServer *server;
+    std::vector<uint16_t> told;  // whom the send function was told each reply goes to
+  } answering{&site.server, {}};
+  site.server.SetOnRequest(
+      [](void *context, const UdpRequest &request) {
+        auto &self = *static_cast<Answering *>(context);
+        EXPECT_TRUE(self.server->Reply(request.Id(), Bytes{0x03, 2, 0x12, 0x34}));
+        const UdpClient *client = self.server->CurrentClient();
+        EXPECT_NE(client, nullptr);
+        EXPECT_EQ(client != nullptr ? client->port : 0, request.client.port) << "still the one being served";
+        return core::RequestDecision::Later();
+      },
+      &answering);
+  site.server.SetOnSend([](void *context, const UdpClient &client, core::ByteSpan /*frame*/,
+                           size_t & /*size*/) { static_cast<Answering *>(context)->told.push_back(client.port); },
+                        &answering);
+  UdpTransport client = site.Connect();
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(5, 2)), OneRegister(5, 2, 0x1234));
+  EXPECT_EQ(site.tank.values[0], 0x2222) << "the unit was not asked";
+  EXPECT_EQ(answering.told, (std::vector<uint16_t>{client.Port()}));
+}
+
+TEST(UdpServerLateReplies, AReplyNeedsSomewhereToGoAndSomethingToSay) {
+  TwoUnits site;
+  Watcher watcher;
+  watcher.decide = [](const UdpRequest & /*request*/) { return core::RequestDecision::Later(); };
+  site.server.SetOnRequest(&Watcher::Ask, &watcher);
+  UdpTransport client = site.Connect();
+  Tell(site.server, client, ReadRequest(1, 1));
+  ASSERT_EQ(watcher.ids.size(), 1U);
+  const UdpRequestId to = watcher.ids[0];
+
+  UdpRequestId nowhere = to;
+  nowhere.from.size = 0;
+  EXPECT_FALSE(site.server.Reply(nowhere, Bytes{0x03, 2, 0, 1}));
+  nowhere.from.size = 200;
+  EXPECT_FALSE(site.server.Reply(nowhere, Bytes{0x03, 2, 0, 1})) << "not an address this server made";
+  EXPECT_FALSE(site.server.Reply(to, Bytes{}));
+  EXPECT_FALSE(site.server.Reply(to, Bytes(core::kMaxPduSize + 1, 0x03)));
+  EXPECT_TRUE(ReadDatagram(client, 0).empty());
+  EXPECT_TRUE(site.server.Reply(to, Bytes{0x03, 2, 0, 1}));
+  EXPECT_EQ(ReadDatagram(client, 5000), OneRegister(1, 1, 1));
+
+  site.server.Close();
+  EXPECT_FALSE(site.server.Reply(to, Bytes{0x03, 2, 0, 1})) << "a server that is not open sends nothing";
+  EXPECT_FALSE(site.server.ReplyException(to, ExceptionCode::kServerDeviceBusy));
+}
+
+TEST(UdpServerSendFunction, SeesEveryReplyAndCanChangeOrDropIt) {
+  /** @brief Does to every reply what it was last told to do. */
+  struct Meddler {
+    static void Send(void *meddler, const UdpClient &client, core::ByteSpan frame, size_t &size) {
+      Meddler &self = *static_cast<Meddler *>(meddler);
+      self.seen.emplace_back(frame.begin(), frame.begin() + static_cast<std::ptrdiff_t>(size));
+      self.ports.push_back(client.port);
+      self.room = frame.size();
+      switch (self.what) {
+        case 1:  // another transaction id
+          frame[1] ^= 0xFF;
+          break;
+        case 2:  // nothing at all
+          size = 0;
+          break;
+        case 3:  // cut short
+          size = 4;
+          break;
+        default:
+          break;
+      }
+    }
+    /** @brief What it does to the replies from now on. */
+    void Do(int next) { what = next; }
+    static void Trace(void *meddler, const core::TraceEvent &event) {
+      if (event.kind == core::TraceKind::kSent) {
+        static_cast<Meddler *>(meddler)->traced.emplace_back(event.bytes.begin(), event.bytes.end());
+      }
+    }
+    int what{0};
+    size_t room{0};
+    std::vector<Bytes> seen;
+    std::vector<uint16_t> ports;
+    std::vector<Bytes> traced;
+  };
+  TwoUnits site;
+  Meddler meddler;
+  site.server.SetOnSend(&Meddler::Send, &meddler);
+  site.server.SetTrace(&Meddler::Trace, &meddler);
+  UdpTransport client = site.Connect();
+
+  const Bytes honest = OneRegister(1, 2, 0x2222);
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(1, 2)), honest);
+  EXPECT_EQ(meddler.room, core::MbapFraming::kMaxAduSize);
+
+  meddler.Do(1);
+  Bytes renumbered = honest;
+  renumbered[1] ^= 0xFF;
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(1, 2)), renumbered);
+
+  meddler.Do(2);
+  Tell(site.server, client, ReadRequest(1, 2));
+
+  meddler.Do(3);
+  const Bytes cut(honest.begin(), honest.begin() + 4);
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(1, 2)), cut);
+
+  // It was shown what the server made, each time, and the trace shows what went out
+  EXPECT_EQ(meddler.seen, (std::vector<Bytes>{honest, honest, honest, honest}));
+  EXPECT_EQ(meddler.ports, std::vector<uint16_t>(4, client.Port()));
+  EXPECT_EQ(meddler.traced, (std::vector<Bytes>{honest, renumbered, cut}));
+  EXPECT_EQ(site.server.Counters().replies, 4U) << "the counters count what the server made";
+
+  // Replies that are given later pass through it as well
+  meddler.Do(1);
+  Watcher watcher;
+  watcher.decide = [](const UdpRequest & /*request*/) { return core::RequestDecision::Later(); };
+  site.server.SetOnRequest(&Watcher::Ask, &watcher);
+  Tell(site.server, client, ReadRequest(1, 2));
+  ASSERT_EQ(watcher.ids.size(), 1U);
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0x22, 0x22}));
+  EXPECT_EQ(ReadDatagram(client, 5000), renumbered);
+  meddler.Do(2);
+  EXPECT_FALSE(site.server.Reply(watcher.ids[0], Bytes{0x03, 2, 0x22, 0x22})) << "nothing was sent";
+
+  site.server.SetOnRequest(nullptr);
+  site.server.SetOnSend(nullptr);
+  EXPECT_EQ(Ask(site.server, client, ReadRequest(1, 2)), honest);
 }

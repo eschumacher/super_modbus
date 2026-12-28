@@ -8,16 +8,28 @@ change the API; the "Changed" and "Removed" sections say how.
 
 ### Added
 
+- **`TcpServer` speaks ASCII over TCP**: `server.SetFraming(TcpFraming::kAscii)`, for the masters that reach
+  serial devices which speak Modbus ASCII through a TCP connection. Unit ids, the request function, late replies,
+  the trace and the counters work as with RTU over TCP. A frame begins at its colon, so what lies between two
+  frames is skipped. `example_tcp_server [port] ascii` runs one, and pymodbus is run against it in CI.
+- `kMaxTcpServerFrame` (`super_modbus/transports/tcp_server.hpp`): the largest frame a `TcpServer` reads or
+  writes in any framing.
+
+### Changed
+
+- **The frame a `TcpServer` send function is shown (`SetOnSend()`) has room for `kMaxTcpServerFrame` bytes,
+  513**, where it had room for `core::MbapFraming::kMaxAduSize`, 260. A function that relied on 260 goes on
+  working; one that fills the room it is given writes more.
+
+## [0.4.0] - 2026-12-27
+
+### Added
+
 - **`TcpServer` speaks RTU over TCP**: `server.SetFraming(TcpFraming::kRtu)`, for the masters that reach serial
   devices through a TCP connection that passes RTU frames on unchanged. Units, clients, the request function,
   late replies, the trace and the counters work as with Modbus TCP. A unit id is an address on a line: each unit
   answers to its own id only, and unit 0 is a broadcast. Bytes that are no frame are skipped and not a reason to
   disconnect.
-- **`TcpServer` speaks ASCII over TCP**: `server.SetFraming(TcpFraming::kAscii)`, with unit ids, the request
-  function, late replies, the trace and the counters as with RTU over TCP. What lies between two frames is
-  skipped. `kMaxTcpServerFrame` is the largest frame the server reads or writes in any framing, and the room a
-  send function has: 513 bytes, where it was 260. `example_tcp_server [port] ascii` runs one, and pymodbus is run
-  against it in CI.
 - **`UdpServer`** (`super_modbus/transports/udp_server.hpp`): a Modbus server on a UDP port, for one unit or
   many, that answers every datagram where it came from. `Bind()`, `Poll()`, `Wake()` and `CanWake()`,
   `AddUnit()` and `RemoveUnit()`, `CurrentClient()` (the sender's address and port, as `UdpClient`),
@@ -321,5 +333,5 @@ Never tagged.
 
 The first version. Never tagged.
 
-[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.4.0
 [0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

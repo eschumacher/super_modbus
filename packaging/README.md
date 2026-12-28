@@ -38,4 +38,4 @@ and the version in `vcpkg.json` is the one `scripts/check_version.sh` compares w
 
 `CMakeLists.txt` holds the version. `include/super_modbus/core/version.hpp` and `vcpkg.json` repeat it, and
 `scripts/check_version.sh`, which CI runs, fails when they differ. Shared libraries carry it in their names:
-`libsuper-modbus.so.0.3` for all of 0.3.x, and `libsuper-modbus.so.1` from 1.0 on.
+`libsuper-modbus.so.0.4` for all of 0.4.x, and `libsuper-modbus.so.1` from 1.0 on.

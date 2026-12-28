@@ -30,6 +30,29 @@ class DataModel {
   /** @brief Function codes 6, 16, the write half of 23, and 22 (as a read followed by a write). */
   virtual ExceptionCode WriteHoldingRegisters(uint16_t /*address*/, RegisterView /*values*/) { return Unsupported(); }
 
+  /**
+   * @brief Whether the holding register at `address` is a wide one: 32 bits at one address, as in Enron (Daniel)
+   *        Modbus, where 5001 to 5999 are integers and 7001 to 7999 floats.
+   *
+   * It is asked about the first address of every request to read or write registers. If you say true, the request goes
+   * to the handlers below instead of those above, its quantity counts values of 32 bits, and four bytes are sent for
+   * each. A request that starts at a wide register and runs on to addresses that are not is for you to refuse, with
+   * kIllegalDataAddress, and so is the reverse. Function codes 22 and 23 know registers of 16 bits only.
+   */
+  virtual bool IsWideHoldingRegister(uint16_t /*address*/) { return false; }
+  /** @brief The same for an input register (function code 4). */
+  virtual bool IsWideInputRegister(uint16_t /*address*/) { return false; }
+  virtual ExceptionCode ReadWideHoldingRegisters(uint16_t /*address*/, MutableWideRegisterView /*out*/) {
+    return Unsupported();
+  }
+  virtual ExceptionCode ReadWideInputRegisters(uint16_t /*address*/, MutableWideRegisterView /*out*/) {
+    return Unsupported();
+  }
+  /** @brief Function codes 6 and 16. */
+  virtual ExceptionCode WriteWideHoldingRegisters(uint16_t /*address*/, WideRegisterView /*values*/) {
+    return Unsupported();
+  }
+
   /** @brief Fill `out` (31 registers, the protocol maximum) and set `count` to the number queued. */
   virtual ExceptionCode ReadFifo(uint16_t /*address*/, MutableRegisterView /*out*/, uint16_t & /*count*/) {
     return Unsupported();

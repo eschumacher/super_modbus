@@ -40,6 +40,17 @@ class SlaveBase {
   void AddCoils(AddressSpan span) { bank_.Coils().AddAddressSpan(span); }
   void AddDiscreteInputs(AddressSpan span) { bank_.DiscreteInputs().AddAddressSpan(span); }
 
+  /**
+   * @brief Add wide holding registers: 32 bits at each address, as in Enron (Daniel) Modbus, where 5001 to 5999 are
+   *        integers and 7001 to 7999 floats.
+   *
+   * A client asks for them by the number of values and gets four bytes for each. An address that is added both ways is
+   * a wide one. The word order is that of the options.
+   */
+  void AddWideHoldingRegisters(AddressSpan span) { bank_.WideHoldingRegisters().AddAddressSpan(span); }
+  /** @brief The same for input registers (function code 4). */
+  void AddWideInputRegisters(AddressSpan span) { bank_.WideInputRegisters().AddAddressSpan(span); }
+
   // Application access to the values. Setters return false, and getters nothing, for addresses that were not added.
   bool SetHoldingRegister(uint16_t address, uint16_t value) { return bank_.HoldingRegisters().Set(address, value); }
   bool SetInputRegister(uint16_t address, uint16_t value) { return bank_.InputRegisters().Set(address, value); }
@@ -50,9 +61,28 @@ class SlaveBase {
   }
   [[nodiscard]] std::optional<bool> GetCoil(uint16_t address) { return bank_.Coils()[address]; }
 
+  bool SetWideHoldingRegister(uint16_t address, uint32_t value) {
+    return bank_.WideHoldingRegisters().Set(address, value);
+  }
+  bool SetWideInputRegister(uint16_t address, uint32_t value) { return bank_.WideInputRegisters().Set(address, value); }
+  bool SetWideHoldingFloat(uint16_t address, float value) {
+    return SetWideHoldingRegister(address, core::FloatToBits(value));
+  }
+  bool SetWideInputFloat(uint16_t address, float value) {
+    return SetWideInputRegister(address, core::FloatToBits(value));
+  }
+  [[nodiscard]] std::optional<uint32_t> GetWideHoldingRegister(uint16_t address) {
+    return bank_.WideHoldingRegisters()[address];
+  }
+  [[nodiscard]] std::optional<float> GetWideHoldingFloat(uint16_t address) {
+    const auto bits = GetWideHoldingRegister(address);
+    return bits.has_value() ? std::optional<float>(core::BitsToFloat(*bits)) : std::nullopt;
+  }
+
   /**
    * @brief Add a float range: holding registers [start_register, start_register + register_count) store 32-bit floats.
-   * Each float uses two registers. register_count must be even.
+   * Each float uses two registers. register_count must be even. For a whole float at each address, as in Enron
+   * Modbus, use AddWideHoldingRegisters().
    */
   void AddFloatRange(uint16_t start_register, uint16_t register_count) {
     bank_.AddFloatRange(start_register, register_count);

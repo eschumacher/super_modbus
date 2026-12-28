@@ -53,7 +53,8 @@ enum class ReplyKind : uint8_t {
   kExceptionStatus, /**< 7: Reply::ExceptionStatus() */
   kCounted,         /**< 12, 17, 20: Reply::Data() is what follows the byte count */
   kDiagnostics,     /**< 8: Reply::Data() is what follows the sub-function */
-  kDeviceId         /**< 43/14: Reply::DeviceId() */
+  kDeviceId,        /**< 43/14: Reply::DeviceId() */
+  kWideRegisters    /**< 3, 4 of wide registers: Reply::WideRegisters() */
 };
 
 /**
@@ -66,11 +67,14 @@ struct Request {
   uint8_t unit_id;
   uint8_t function_code;
   ReplyKind expect;
-  bool is_pdu;      /**< `data` is the complete PDU */
-  uint16_t address; /**< Or the sub-function (8), the read address (23) or the file number (21) */
-  uint16_t value;   /**< Or the quantity, the AND mask (22), or the record number (21) */
-  uint16_t extra;   /**< The OR mask (22) or the write address (23) */
+  bool is_pdu;          /**< `data` is the complete PDU */
+  bool is_wide;         /**< The registers are wide: 32 bits at each address */
+  uint16_t address;     /**< Or the sub-function (8), the read address (23) or the file number (21) */
+  uint16_t value;       /**< Or the quantity, the AND mask (22), the record number (21), or the high word (wide 6) */
+  uint16_t extra;       /**< The OR mask (22), the write address (23) or the low word (wide 6) */
+  WordOrder word_order; /**< Of the values in a write of wide registers */
   Span<const uint16_t> registers;
+  Span<const uint32_t> wide_registers;
   Span<const bool> bits;
   Span<const FileRecordRef> records;
   ByteView data;
@@ -158,6 +162,36 @@ struct Request {
     return Make(unit_id, FunctionCode::kEncapsulatedInterface, ReplyKind::kDeviceId, object_id,
                 static_cast<uint8_t>(code));
   }
+  // Wide registers: 32 bits at each address, as in Enron (Daniel) Modbus. The quantity counts values, not halves of
+  // them. For devices that keep a 32-bit value in two registers of 16 bits, use ReadHoldingRegisters() and
+  // the others.
+
+  /** @brief Function code 3 for up to 62 wide registers. */
+  static Request ReadWideHoldingRegisters(uint8_t unit_id, uint16_t address, uint16_t count) {
+    return MakeWide(Make(unit_id, FunctionCode::kReadHR, ReplyKind::kWideRegisters, address, count));
+  }
+  /** @brief Function code 4 for up to 62 wide registers. */
+  static Request ReadWideInputRegisters(uint8_t unit_id, uint16_t address, uint16_t count) {
+    return MakeWide(Make(unit_id, FunctionCode::kReadIR, ReplyKind::kWideRegisters, address, count));
+  }
+  /** @brief Function code 6 with four bytes of data. For a float, pass FloatToBits(value). */
+  static Request WriteSingleWideRegister(uint8_t unit_id, uint16_t address, uint32_t value,
+                                         WordOrder word_order = WordOrder::HighWordFirst) {
+    Request request = MakeWide(
+        Make(unit_id, FunctionCode::kWriteSingleReg, ReplyKind::kEcho, address, static_cast<uint16_t>(value >> 16)));
+    request.extra = static_cast<uint16_t>(value & 0xFFFF);
+    request.word_order = word_order;
+    return request;
+  }
+  /** @brief Function code 16 for up to 61 wide registers. */
+  static Request WriteMultipleWideRegisters(uint8_t unit_id, uint16_t address, Span<const uint32_t> values,
+                                            WordOrder word_order = WordOrder::HighWordFirst) {
+    Request request = MakeWide(Make(unit_id, FunctionCode::kWriteMultRegs, ReplyKind::kEcho, address, 0));
+    request.wide_registers = values;
+    request.word_order = word_order;
+    return request;
+  }
+
   /**
    * @brief Any PDU (function code and data), such as a user-defined function code.
    * @param expect How to check the response; kAny accepts whatever the device answers with that function code
@@ -176,9 +210,15 @@ struct Request {
     request.function_code = static_cast<uint8_t>(function_code);
     request.expect = expect;
     request.is_pdu = false;
+    request.is_wide = false;
     request.address = address;
     request.value = value;
     request.extra = 0;
+    request.word_order = WordOrder::HighWordFirst;
+    return request;
+  }
+  static Request MakeWide(Request request) {
+    request.is_wide = true;
     return request;
   }
 };
@@ -201,14 +241,25 @@ inline size_t BuildRequest(const Request &request, ByteOrder order, ByteSpan out
     case FunctionCode::kReadDI:
     case FunctionCode::kReadHR:
     case FunctionCode::kReadIR:
+      if (request.is_wide) {
+        return BuildReadWideRequest(function_code, request.address, request.value, order, out);
+      }
       return BuildReadRequest(function_code, request.address, request.value, order, out);
     case FunctionCode::kWriteSingleCoil:
       return BuildWriteSingleCoil(request.address, request.value != 0, order, out);
     case FunctionCode::kWriteSingleReg:
+      if (request.is_wide) {
+        return BuildWriteSingleWideRegister(request.address,
+                                            (static_cast<uint32_t>(request.value) << 16) | request.extra, order,
+                                            request.word_order, out);
+      }
       return BuildWriteSingleRegister(request.address, request.value, order, out);
     case FunctionCode::kWriteMultCoils:
       return BuildWriteMultipleCoils(request.address, request.bits, order, out);
     case FunctionCode::kWriteMultRegs:
+      if (request.is_wide) {
+        return BuildWriteMultipleWideRegisters(request.address, request.wide_registers, order, request.word_order, out);
+      }
       return BuildWriteMultipleRegisters(request.address, request.registers, order, out);
     case FunctionCode::kMaskWriteReg:
       return BuildMaskWriteRegister(request.address, request.value, request.extra, order, out);
@@ -257,7 +308,7 @@ struct Reply {
   void *context; /**< As given to Start() */
   ByteView pdu;  /**< The response PDU if one arrived (kOk, kException, kMalformedResponse); empty for a broadcast */
   ReplyKind kind;
-  uint16_t count; /**< Quantity that was requested, for kBits and kRegisters; for kDeviceId, the code */
+  uint16_t count; /**< Quantity that was requested, for bits and registers; for kDeviceId, the code */
   ByteOrder order;
 
   /** @brief Registers read with function code 3, 4, 23 or 24. Empty unless the status is kOk. */
@@ -267,6 +318,15 @@ struct Reply {
       (void)ParseRegisters(pdu, count, order, registers);
     } else if (status == Status::kOk && kind == ReplyKind::kFifo) {
       (void)ParseFifo(pdu, order, registers);
+    }
+    return registers;
+  }
+
+  /** @brief Wide registers (32 bits at each address) read with function code 3 or 4. Empty unless the status is kOk. */
+  WideRegisterView WideRegisters() const {
+    WideRegisterView registers;
+    if (status == Status::kOk && kind == ReplyKind::kWideRegisters) {
+      (void)ParseWideRegisters(pdu, count, order, registers);
     }
     return registers;
   }
@@ -293,6 +353,7 @@ struct Reply {
     switch (kind) {
       case ReplyKind::kBits:
       case ReplyKind::kRegisters:
+      case ReplyKind::kWideRegisters:
       case ReplyKind::kCounted:
         return pdu.Skip(2);
       case ReplyKind::kDiagnostics:
@@ -415,6 +476,7 @@ class Client {
     // What the response has to repeat is kept before framing the PDU, which ASCII does in place
     slot->expect = request.expect;
     RememberEcho(*slot, ByteView(body.data(), pdu_size));
+    const bool wide_write = IsWideWriteRequest(ByteView(body.data(), pdu_size));
     const uint16_t id = NextId();
     const size_t size = Framing::Encode(Adu(request.unit_id, id, ByteView(body.data(), pdu_size)), tx);
     if (size == 0) {
@@ -435,6 +497,8 @@ class Client {
     slot->state = broadcast ? State::kFinished : State::kPending;
     // Whatever arrived on a serial line before this request cannot be its response
     flush_ = flush_ || !Framing::kHasTransactionId;
+    // On such a line this is the only request there is, so its response is the only one that has to be recognized
+    decoder_.SetWideWrites(wide_write ? &Client::ExpectWideWrite : nullptr);
     started.size = size;
     started.id = id;
     started.status = Status::kPending;
@@ -599,25 +663,24 @@ class Client {
   }
 
   /**
-   * Write responses repeat the start of the request (5, 6, 15, 16) or all of it (21, 22), and diagnostics its
-   * sub-function. Up to kEchoBytes are kept as they are. A file record write can be 253 bytes, which is too much to
-   * keep for every request: its length and CRC-16 are kept instead.
+   * Write responses repeat some or all of the request (see WriteEchoSize()), and diagnostics its sub-function. Up to
+   * kEchoBytes are kept as they are. A file record write can be 253 bytes, which is too much to keep for every request:
+   * its length and CRC-16 are kept instead.
    */
   static void RememberEcho(Slot &slot, ByteView pdu) {
     size_t size = 0;
     if (slot.expect == ReplyKind::kDiagnostics) {
       size = 3;
     } else if (slot.expect == ReplyKind::kEcho) {
-      const FunctionCode function_code = static_cast<FunctionCode>(pdu[0]);
-      const bool whole =
-          function_code == FunctionCode::kWriteFileRecord || function_code == FunctionCode::kMaskWriteReg;
-      size = whole ? pdu.size() : 5;
+      size = WriteEchoSize(pdu);
     }
     size = size < pdu.size() ? size : pdu.size();
     slot.echo_size = static_cast<uint8_t>(size);
     slot.echo_crc = Crc16(pdu.First(size));
     memcpy(slot.echo, pdu.data(), size < kEchoBytes ? size : static_cast<size_t>(kEchoBytes));
   }
+
+  static bool ExpectWideWrite(void * /*context*/, uint8_t /*unit_id*/, uint16_t /*address*/) { return true; }
 
   static bool EchoMatches(const Slot &slot, ByteView pdu) {
     if (slot.echo_size <= kEchoBytes) {
@@ -628,6 +691,7 @@ class Client {
 
   Status Check(const Slot &slot, ByteView pdu) const {
     RegisterView registers;
+    WideRegisterView wide_registers;
     BitView bits;
     ByteView data;
     DeviceId id;
@@ -636,6 +700,8 @@ class Client {
         return ParseBits(pdu, slot.count, bits);
       case ReplyKind::kRegisters:
         return ParseRegisters(pdu, slot.count, order_, registers);
+      case ReplyKind::kWideRegisters:
+        return ParseWideRegisters(pdu, slot.count, order_, wide_registers);
       case ReplyKind::kFifo:
         return ParseFifo(pdu, order_, registers);
       case ReplyKind::kCounted:

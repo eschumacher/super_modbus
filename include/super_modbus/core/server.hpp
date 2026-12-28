@@ -270,15 +270,24 @@ class Server {
     }
     const uint16_t address = U16(in, 0);
     const uint16_t count = U16(in, 2);
-    const ExceptionCode range = CheckRange(address, count, kMaxReadRegisters);
+    const bool holding = function_code == static_cast<uint8_t>(FunctionCode::kReadHR);
+    const bool wide = holding ? model.IsWideHoldingRegister(address) : model.IsWideInputRegister(address);
+    const ExceptionCode range = CheckRange(address, count, wide ? kMaxReadWideRegisters : kMaxReadRegisters);
     if (range != ExceptionCode::kNone) {
       return range;
     }
-    const MutableRegisterView registers = PrepareRegisters(&out[1], count);
-    const ExceptionCode result = function_code == static_cast<uint8_t>(FunctionCode::kReadHR)
-                                     ? model.ReadHoldingRegisters(address, registers)
-                                     : model.ReadInputRegisters(address, registers);
-    return FinishCounted(result, static_cast<size_t>(count) * 2, out, size);
+    const size_t bytes = static_cast<size_t>(count) * (wide ? 4 : 2);
+    memset(&out[1], 0, bytes);  // see PrepareRegisters()
+    ExceptionCode result;
+    if (wide) {
+      const MutableWideRegisterView registers(&out[1], count, order_);
+      result = holding ? model.ReadWideHoldingRegisters(address, registers)
+                       : model.ReadWideInputRegisters(address, registers);
+    } else {
+      const MutableRegisterView registers(&out[1], count, order_);
+      result = holding ? model.ReadHoldingRegisters(address, registers) : model.ReadInputRegisters(address, registers);
+    }
+    return FinishCounted(result, bytes, out, size);
   }
 
   /** @brief Zeroed so that a model which forgets a register cannot leak old buffer contents. */
@@ -291,6 +300,12 @@ class Server {
     memcpy(out.data(), in.data(), count);
     size = count;
     return result;
+  }
+
+  ExceptionCode WriteRegisters(DataModel &model, uint16_t address, const uint8_t *data, uint16_t count,
+                               bool wide) const {
+    return wide ? model.WriteWideHoldingRegisters(address, WideRegisterView(data, count, order_))
+                : model.WriteHoldingRegisters(address, RegisterView(data, count, order_));
   }
 
   ExceptionCode WriteSingleCoil(DataModel &model, ByteView in, ByteSpan out, size_t &size) const {
@@ -309,7 +324,12 @@ class Server {
     if (in.size() < 4) {
       return ExceptionCode::kIllegalDataValue;
     }
-    return Echo(model.WriteHoldingRegisters(U16(in, 0), RegisterView(&in[2], 1, order_)), in, 4, out, size);
+    const uint16_t address = U16(in, 0);
+    const bool wide = model.IsWideHoldingRegister(address);
+    if (wide && in.size() != kWriteWideRegisterPduSize - 1) {
+      return ExceptionCode::kIllegalDataValue;  // half a value would leave the register with neither
+    }
+    return Echo(WriteRegisters(model, address, &in[2], 1, wide), in, wide ? 6 : 4, out, size);
   }
 
   ExceptionCode WriteMultipleCoils(DataModel &model, ByteView in, ByteSpan out, size_t &size) const {
@@ -335,15 +355,16 @@ class Server {
     }
     const uint16_t address = U16(in, 0);
     const uint16_t count = U16(in, 2);
-    const ExceptionCode range = CheckRange(address, count, kMaxWriteRegisters);
+    const bool wide = model.IsWideHoldingRegister(address);
+    const ExceptionCode range = CheckRange(address, count, wide ? kMaxWriteWideRegisters : kMaxWriteRegisters);
     if (range != ExceptionCode::kNone) {
       return range;
     }
-    const size_t bytes = static_cast<size_t>(count) * 2;
+    const size_t bytes = static_cast<size_t>(count) * (wide ? 4 : 2);
     if (in[4] != bytes || in.size() < 5 + bytes) {
       return ExceptionCode::kIllegalDataValue;
     }
-    return Echo(model.WriteHoldingRegisters(address, RegisterView(&in[5], count, order_)), in, 4, out, size);
+    return Echo(WriteRegisters(model, address, &in[5], count, wide), in, 4, out, size);
   }
 
   ExceptionCode MaskWriteRegister(DataModel &model, ByteView in, ByteSpan out, size_t &size) const {
@@ -360,7 +381,7 @@ class Server {
     }
     const uint16_t current = LoadU16(bytes, order_);
     StoreU16(static_cast<uint16_t>((current & and_mask) | (or_mask & ~and_mask)), order_, bytes);
-    return Echo(model.WriteHoldingRegisters(address, RegisterView(bytes, 1, order_)), in, 6, out, size);
+    return Echo(WriteRegisters(model, address, bytes, 1, false), in, 6, out, size);
   }
 
   ExceptionCode ReadWriteRegisters(DataModel &model, ByteView in, ByteSpan out, size_t &size) const {
@@ -383,7 +404,7 @@ class Server {
       return ExceptionCode::kIllegalDataValue;
     }
     // The specification requires the write to happen before the read
-    result = model.WriteHoldingRegisters(write_address, RegisterView(&in[9], write_count, order_));
+    result = WriteRegisters(model, write_address, &in[9], write_count, false);
     if (result != ExceptionCode::kNone) {
       return result;
     }
@@ -921,6 +942,7 @@ class ServerSession {
    */
   size_t Process(ByteView &in, ByteSpan out) {
     size_t reply_size = 0;
+    decoder_.SetWideWrites(&ServerSession::IsWideWrite, this);  // each time, so that a session can be copied
     const ByteView before = in;
     bool found = decoder_.Next(in);
     tracer_.Received(before.First(before.size() - in.size()));
@@ -940,6 +962,7 @@ class ServerSession {
   /** @brief Report a silent line (serial) or the end of a datagram (UDP); see the framing's Decoder. */
   size_t NotifyIdle(ByteSpan out) {
     size_t reply_size = 0;
+    decoder_.SetWideWrites(&ServerSession::IsWideWrite, this);
     while (reply_size == 0 && decoder_.NotifyIdle()) {
       Serve(out, reply_size);
     }
@@ -994,6 +1017,23 @@ class ServerSession {
     Unit unit_;
     uint8_t id_;
   };
+
+  static bool IsWideWrite(void *session, uint8_t unit_id, uint16_t address) {
+    ServerSession &self = *static_cast<ServerSession *>(session);
+    UnitMap *units = self.units_;
+    if (units == nullptr) {
+      units = &self.own_;
+    }
+    // Unit 0 stands for all of them
+    const Unit *unit = unit_id != 0 ? units->Find(unit_id) : units->At(0);
+    for (size_t next = 1; unit != nullptr; ++next) {
+      if (unit->Model().IsWideHoldingRegister(address)) {
+        return true;
+      }
+      unit = unit_id != 0 ? nullptr : units->At(next);
+    }
+    return false;
+  }
 
   void Serve(ByteSpan out, size_t &reply_size) {
     ServeAdu<Framing>(units_ != nullptr ? *units_ : own_, decoder_.Frame(), out, reply_size, accept_any_unit_,

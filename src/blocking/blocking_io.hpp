@@ -95,6 +95,11 @@ bool ServeFrame(core::Server &server, core::DataModel &model, uint8_t unit_id, B
                 uint32_t timeout_ms, bool accept_any_unit, const uint32_t *start_wait_ms,
                 core::ServerCounters &counters, const core::Tracer &tracer) {
   typename Framing::Decoder decoder(core::Direction::kRequest, server.GetByteOrder());
+  decoder.SetWideWrites(
+      [](void *served, uint8_t /*unit_id*/, uint16_t address) {
+        return static_cast<core::DataModel *>(served)->IsWideHoldingRegister(address);
+      },
+      &model);
   const bool found = ReadFrame<Framing>(decoder, transport, timeout_ms, start_wait_ms, tracer);
   counters.bad_frames += decoder.Errors();
   if (!found) {

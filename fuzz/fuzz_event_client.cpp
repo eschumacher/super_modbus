@@ -140,6 +140,10 @@ class Session {
     for (size_t i = 0; i < registers.size(); ++i) {
       sum += registers[i];
     }
+    const WideRegisterView wide_registers = reply.WideRegisters();
+    for (size_t i = 0; i < wide_registers.size(); ++i) {
+      sum += wide_registers[i];
+    }
     const BitView bits = reply.Bits();
     for (size_t i = 0; i < bits.size(); ++i) {
       sum += bits[i] ? 1U : 0U;
@@ -162,11 +166,12 @@ class Session {
       Require(reply.exception == supermb::ExceptionCode::kNone);
       Require(reply.kind != ReplyKind::kBits || bits.size() == reply.count);
       Require(reply.kind != ReplyKind::kRegisters || registers.size() == reply.count);
+      Require(reply.kind != ReplyKind::kWideRegisters || wide_registers.size() == reply.count);
       Require(reply.pdu.empty() || reply.pdu[0] == reply.function_code);
     } else if (reply.status == Status::kException) {
       Require(reply.pdu.size() >= 2 && reply.pdu[0] == (reply.function_code | 0x80));
     } else {
-      Require(registers.size() == 0 && bits.size() == 0 && data.empty());
+      Require(registers.size() == 0 && wide_registers.size() == 0 && bits.size() == 0 && data.empty());
     }
     static volatile unsigned sink;
     sink = sum;
@@ -178,9 +183,11 @@ class Session {
     const uint16_t address = input.Byte();
     const uint16_t count = static_cast<uint16_t>(input.Byte() % 12);
     uint16_t registers[12];
+    uint32_t wide_registers[12];
     bool bits[12];
     for (size_t i = 0; i < 12; ++i) {
       registers[i] = static_cast<uint16_t>(address * 31U + i);
+      wide_registers[i] = registers[i] * 65537U;
       bits[i] = ((address >> (i % 8)) & 1) != 0;
     }
     const FileRecordRef records[2] = {{4, address, count}, {4, 0, 1}};
@@ -229,7 +236,7 @@ class Session {
         request = Request::WriteFileRecord(unit_id, 4, address, Span<const uint16_t>(registers, count));
         break;
       case 14:
-        request = Request::Pdu(unit_id, input.Bytes(input.Byte()), static_cast<ReplyKind>(count % 10));
+        request = Request::Pdu(unit_id, input.Bytes(input.Byte()), static_cast<ReplyKind>(count % 11));
         break;
       case 15:
         // Also codes there are none of, which must be refused
@@ -238,6 +245,29 @@ class Session {
         break;
       default:
         break;
+    }
+    if ((step & 0x07) == 1) {
+      // Some of the requests for registers, for the addresses where the server has 32 bits at each
+      const uint16_t wide_address = static_cast<uint16_t>(fuzz::Model::kFirstWide + address);
+      const supermb::WordOrder word_order =
+          address % 2 != 0 ? supermb::WordOrder::LowWordFirst : supermb::WordOrder::HighWordFirst;
+      switch ((step >> 3) & 0x0F) {
+        case 1:
+          request = Request::ReadWideInputRegisters(unit_id, wide_address, static_cast<uint16_t>(count * 6));
+          break;
+        case 3:
+          request = Request::WriteSingleWideRegister(unit_id, wide_address, wide_registers[1], word_order);
+          break;
+        case 5:
+          request = Request::WriteMultipleWideRegisters(unit_id, wide_address,
+                                                        Span<const uint32_t>(wide_registers, count), word_order);
+          break;
+        case 7:
+          request = Request::ReadWideHoldingRegisters(unit_id, wide_address, count);
+          break;
+        default:
+          break;
+      }
     }
     Sent *sent = nullptr;
     for (size_t i = 0; i < kMaxPending; ++i) {

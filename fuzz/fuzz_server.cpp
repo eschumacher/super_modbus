@@ -14,11 +14,16 @@ namespace {
 using namespace supermb::core;  // NOLINT(google-build-using-namespace)
 using fuzz::Require;
 
+bool IsWideWrite(void * /*context*/, uint8_t /*unit_id*/, uint16_t address) {
+  return fuzz::Model::IsWide(address);
+}
+
 /** @brief A reply must be one well-formed frame carrying a PDU that answers `function_code`, if that is known. */
 template <typename Framing>
 void CheckReply(const uint8_t *reply, size_t size) {
   Require(size > Framing::kPduOffset && size <= Framing::kMaxAduSize);
   typename Framing::Decoder decoder(Direction::kResponse);
+  decoder.SetWideWrites(&IsWideWrite);
   ByteView in(reply, size);
   bool found = decoder.Next(in);
   if (!found) {

@@ -13,7 +13,7 @@ project(super-modbus-cortex-m LANGUAGES CXX)
 
 # What the firmware may use, in bytes. The size test fails beyond it, so that growth of the library is noticed and
 # decided on, not found out by someone whose microcontroller is full. Raise a number only on purpose.
-set(FLASH_BUDGET 7168 CACHE STRING "Flash the firmware may use: code and constants")
+set(FLASH_BUDGET 7424 CACHE STRING "Flash the firmware may use: code and constants")
 set(RAM_BUDGET 768 CACHE STRING "RAM the firmware may use for its variables, without the stack")
 
 set(SUPER_MODBUS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")

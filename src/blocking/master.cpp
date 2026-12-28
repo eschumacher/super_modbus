@@ -35,6 +35,18 @@ Result<std::vector<uint16_t>> Registers(const Reply &reply) {
   return ToVector(reply.Registers());
 }
 
+Result<std::vector<uint32_t>> WideRegisters(const Reply &reply, WordOrder word_order) {
+  if (reply.status != Status::kOk) {
+    return {reply.status, reply.exception};
+  }
+  const core::WideRegisterView registers = reply.WideRegisters();
+  std::vector<uint32_t> values(registers.size());
+  for (uint16_t i = 0; i < registers.size(); ++i) {
+    values[i] = registers.Get(i, word_order);
+  }
+  return values;
+}
+
 Result<std::vector<bool>> Bits(const Reply &reply) {
   if (reply.status != Status::kOk) {
     return {reply.status, reply.exception};
@@ -172,6 +184,50 @@ Result<void> MasterBase::WriteFloats(uint8_t unit_id, uint16_t start_address, co
     registers.push_back(DecodeU16(bytes[2], bytes[3], ByteOrder::BigEndian));
   }
   return WriteMultipleRegisters(unit_id, start_address, registers);
+}
+
+Result<std::vector<uint32_t>> MasterBase::ReadWideHoldingRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                   uint16_t count) {
+  return WideRegisters(Run(Request::ReadWideHoldingRegisters(unit_id, start_address, count)), options_.word_order);
+}
+
+Result<std::vector<uint32_t>> MasterBase::ReadWideInputRegisters(uint8_t unit_id, uint16_t start_address,
+                                                                 uint16_t count) {
+  return WideRegisters(Run(Request::ReadWideInputRegisters(unit_id, start_address, count)), options_.word_order);
+}
+
+Result<void> MasterBase::WriteSingleWideRegister(uint8_t unit_id, uint16_t address, uint32_t value) {
+  return Done(Run(Request::WriteSingleWideRegister(unit_id, address, value, options_.word_order)));
+}
+
+Result<void> MasterBase::WriteMultipleWideRegisters(uint8_t unit_id, uint16_t start_address,
+                                                    core::Span<const uint32_t> values) {
+  return Done(Run(Request::WriteMultipleWideRegisters(unit_id, start_address, values, options_.word_order)));
+}
+
+Result<std::vector<float>> MasterBase::ReadWideFloats(uint8_t unit_id, uint16_t start_address, uint16_t count) {
+  const auto registers = ReadWideHoldingRegisters(unit_id, start_address, count);
+  if (!registers) {
+    return {registers.status(), registers.exception()};
+  }
+  std::vector<float> values(registers->size());
+  for (size_t i = 0; i < values.size(); ++i) {
+    values[i] = core::BitsToFloat((*registers)[i]);
+  }
+  return values;
+}
+
+Result<void> MasterBase::WriteSingleWideFloat(uint8_t unit_id, uint16_t address, float value) {
+  return WriteSingleWideRegister(unit_id, address, core::FloatToBits(value));
+}
+
+Result<void> MasterBase::WriteMultipleWideFloats(uint8_t unit_id, uint16_t start_address,
+                                                 core::Span<const float> values) {
+  std::vector<uint32_t> registers(values.size());
+  for (size_t i = 0; i < registers.size(); ++i) {
+    registers[i] = core::FloatToBits(values[i]);
+  }
+  return WriteMultipleWideRegisters(unit_id, start_address, registers);
 }
 
 Result<uint8_t> MasterBase::ReadExceptionStatus(uint8_t unit_id) {

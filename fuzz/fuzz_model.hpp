@@ -24,6 +24,7 @@ class Model final : public supermb::core::DataModel {
 
   Model() {
     memset(registers_, 0, sizeof(registers_));
+    memset(wide_registers_, 0, sizeof(wide_registers_));
     memset(bits_, 0, sizeof(bits_));
     memset(text_, 'i', sizeof(text_));
   }
@@ -55,6 +56,31 @@ class Model final : public supermb::core::DataModel {
     }
     for (size_t i = 0; i < values.size(); ++i) {
       registers_[(address + i) % kSize] = values[i];
+    }
+    return ExceptionCode::kNone;
+  }
+  /** @brief The upper quarter of the addresses there are holds 32 bits at each. */
+  static bool IsWide(uint16_t address) { return address >= kFirstWide && address < 0x4000; }
+  bool IsWideHoldingRegister(uint16_t address) override { return IsWide(address); }
+  bool IsWideInputRegister(uint16_t address) override { return IsWide(address); }
+  ExceptionCode ReadWideHoldingRegisters(uint16_t address, supermb::core::MutableWideRegisterView out) override {
+    if (!InRange(address, out.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+      out.Set(i, wide_registers_[(address + i) % kWideSize]);
+    }
+    return ExceptionCode::kNone;
+  }
+  ExceptionCode ReadWideInputRegisters(uint16_t address, supermb::core::MutableWideRegisterView out) override {
+    return ReadWideHoldingRegisters(address, out);
+  }
+  ExceptionCode WriteWideHoldingRegisters(uint16_t address, supermb::core::WideRegisterView values) override {
+    if (!InRange(address, values.size())) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+      wide_registers_[(address + i) % kWideSize] = values[i];
     }
     return ExceptionCode::kNone;
   }
@@ -133,11 +159,14 @@ class Model final : public supermb::core::DataModel {
     return ExceptionCode::kNone;
   }
 
+  static constexpr uint16_t kFirstWide = 0x3000;
+
   /** @brief What ReportServerId() claims to have written. */
   void SetReportSize(size_t size) { report_size_ = size; }
 
  private:
   static constexpr size_t kSize = 512;
+  static constexpr size_t kWideSize = 128;
 
   static bool InRange(uint16_t address, size_t count) { return address < 0x4000 && address + count <= 0x4000; }
 
@@ -161,6 +190,7 @@ class Model final : public supermb::core::DataModel {
   }
 
   uint16_t registers_[kSize];
+  uint32_t wide_registers_[kWideSize];
   bool bits_[kSize];
   uint8_t text_[supermb::core::kMaxDeviceIdObjectSize + 1];
   size_t report_size_ = 2;

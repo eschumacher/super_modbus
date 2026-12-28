@@ -40,6 +40,12 @@ inline size_t BuildReadRequest(FunctionCode function_code, uint16_t address, uin
   return 5;
 }
 
+/** @brief Function codes 3 and 4 for wide registers: `count` values of 32 bits at an address each. */
+inline size_t BuildReadWideRequest(FunctionCode function_code, uint16_t address, uint16_t count, ByteOrder order,
+                                   ByteSpan out) {
+  return count > kMaxReadWideRegisters ? 0 : BuildReadRequest(function_code, address, count, order, out);
+}
+
 inline size_t BuildWriteSingleRegister(uint16_t address, uint16_t value, ByteOrder order, ByteSpan out) {
   if (out.size() < 5) {
     return 0;
@@ -48,6 +54,18 @@ inline size_t BuildWriteSingleRegister(uint16_t address, uint16_t value, ByteOrd
   StoreU16(address, order, &out[1]);
   StoreU16(value, order, &out[3]);
   return 5;
+}
+
+/** @brief Function code 6 for a wide register: four bytes of data, not two. */
+inline size_t BuildWriteSingleWideRegister(uint16_t address, uint32_t value, ByteOrder order, WordOrder word_order,
+                                           ByteSpan out) {
+  if (out.size() < kWriteWideRegisterPduSize) {
+    return 0;
+  }
+  out[0] = static_cast<uint8_t>(FunctionCode::kWriteSingleReg);
+  StoreU16(address, order, &out[1]);
+  StoreU32(value, order, word_order, &out[3]);
+  return kWriteWideRegisterPduSize;
 }
 
 inline size_t BuildWriteSingleCoil(uint16_t address, bool value, ByteOrder order, ByteSpan out) {
@@ -70,6 +88,23 @@ inline size_t BuildWriteMultipleRegisters(uint16_t address, Span<const uint16_t>
   out[5] = static_cast<uint8_t>(bytes);
   for (size_t i = 0; i < values.size(); ++i) {
     StoreU16(values[i], order, &out[6 + 2 * i]);
+  }
+  return 6 + bytes;
+}
+
+/** @brief Function code 16 for wide registers: the quantity counts values, each of four bytes. */
+inline size_t BuildWriteMultipleWideRegisters(uint16_t address, Span<const uint32_t> values, ByteOrder order,
+                                              WordOrder word_order, ByteSpan out) {
+  const size_t bytes = values.size() * 4;
+  if (!IsValidRange(address, values.size(), kMaxWriteWideRegisters) || out.size() < 6 + bytes) {
+    return 0;
+  }
+  out[0] = static_cast<uint8_t>(FunctionCode::kWriteMultRegs);
+  StoreU16(address, order, &out[1]);
+  StoreU16(static_cast<uint16_t>(values.size()), order, &out[3]);
+  out[5] = static_cast<uint8_t>(bytes);
+  for (size_t i = 0; i < values.size(); ++i) {
+    StoreU32(values[i], order, word_order, &out[6 + 4 * i]);
   }
   return 6 + bytes;
 }
@@ -217,6 +252,16 @@ inline Status ParseRegisters(ByteView pdu, uint16_t expected_count, ByteOrder or
   return Status::kOk;
 }
 
+/** @brief Wide registers from a response to function code 3 or 4: four bytes for each. */
+inline Status ParseWideRegisters(ByteView pdu, uint16_t expected_count, ByteOrder order, WideRegisterView &registers) {
+  ByteView data;
+  if (ParseCounted(pdu, data) != Status::kOk || data.size() != static_cast<size_t>(expected_count) * 4) {
+    return Status::kMalformedResponse;
+  }
+  registers = WideRegisterView(data.data(), expected_count, order);
+  return Status::kOk;
+}
+
 /** @brief Bits from a response to function code 1 or 2. */
 inline Status ParseBits(ByteView pdu, uint16_t expected_count, BitView &bits) {
   ByteView data;
@@ -227,11 +272,23 @@ inline Status ParseBits(ByteView pdu, uint16_t expected_count, BitView &bits) {
   return Status::kOk;
 }
 
-/** @brief Check a write response, which repeats the start of the request (5, 6, 15, 16) or all of it (21, 22). */
-inline Status ParseWriteEcho(ByteView pdu, ByteView request) {
+/** @brief Whether a request is a write of one wide register, which is longer than one of 16 bits. */
+inline bool IsWideWriteRequest(ByteView request) {
+  return request.size() == kWriteWideRegisterPduSize &&
+         request[0] == static_cast<uint8_t>(FunctionCode::kWriteSingleReg);
+}
+
+/** @brief How much of a write request its response repeats: the start (5, 6, 15, 16), or all of it (21, 22, wide 6). */
+inline size_t WriteEchoSize(ByteView request) {
   const FunctionCode function_code = static_cast<FunctionCode>(request[0]);
-  const bool whole = function_code == FunctionCode::kWriteFileRecord || function_code == FunctionCode::kMaskWriteReg;
-  const size_t size = whole ? request.size() : 5;
+  const bool whole = function_code == FunctionCode::kWriteFileRecord || function_code == FunctionCode::kMaskWriteReg ||
+                     IsWideWriteRequest(request);
+  return whole ? request.size() : 5;
+}
+
+/** @brief Check a write response against the request it has to repeat; see WriteEchoSize(). */
+inline Status ParseWriteEcho(ByteView pdu, ByteView request) {
+  const size_t size = WriteEchoSize(request);
   return pdu.size() == size && request.size() >= size && memcmp(pdu.data(), request.data(), size) == 0
              ? Status::kOk
              : Status::kMalformedResponse;

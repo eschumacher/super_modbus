@@ -11,7 +11,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Transport Abstraction**: Works with any byte I/O mechanism (serial, TCP, memory, etc.) through a simple interface
 - **Three layers, each usable alone**: the core, the masters and slaves, and the transports are a directory, a header and a library target each (see [Three layers](#three-layers-use-as-much-as-you-need))
 - **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code; the TCP and UDP ones and the TCP server also run on an ESP32 (ESP-IDF)
-- **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.8 kB of flash and 744 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
+- **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 7.2 kB of flash and 752 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
 - **Ready-made servers**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter, in Modbus TCP, RTU over TCP or ASCII over TCP; `UdpServer` does the same on a UDP port
 - **Several devices behind one address or on one line**: a server answers for any number of unit ids, each with data of its own, as a gateway, a data concentrator or a simulated plant has to
 - **A server that knows who is asking**: every request can be seen with the client that sent it before it is carried out, and be refused, ignored or answered later without keeping other clients waiting
@@ -25,8 +25,9 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
-- **Configurable wire format**: Byte order (big-endian default, little-endian for Enron-style) and word order for 32-bit values; optional float count semantics
+- **Configurable wire format**: Byte order (big-endian by default, or little-endian) and word order for 32-bit values
 - **32-bit float support**: Master `ReadFloats`/`WriteFloats` and slave `AddFloatRange`/`SetFloat` for two-register floats with configurable byte/word order
+- **Enron (Daniel) Modbus**: registers of 32 bits at one address, integers and floats, for flow computers and their hosts; on every transport, in the core, the masters and the slaves
 - **Tested from several sides**: over 500 unit tests run against RTU, ASCII and TCP alike and reach 98.9% of the core's branches; fuzz targets for everything that parses bytes, with their corpus replayed by the tests; the whole suite also runs on Windows and an emulated big-endian machine; interoperability checks against pymodbus and mbpoll in CI
 
 ## Three layers: use as much as you need
@@ -158,7 +159,7 @@ if (client.NextTimeout(now_ms, wait_ms)) {
 - Over TCP and UDP several requests can be outstanding at once (eight by default, `Client<MbapFraming, N>` for another number), and responses are matched by transaction id in whatever order they arrive. On a serial line, where the protocol allows one request at a time, `Start()` answers `Status::kBusy` until the previous request has been reported.
 - Without a callback, call `client.Poll(in, now_ms, reply)` until it returns false: it hands out the same replies one at a time.
 - Every request that was started is reported exactly once: with its response, an exception, a timeout, or the status given to `Abort()` when the connection is lost.
-- The response is checked against the request before it is reported as `kOk` (quantity, byte counts, the echo of a write), and `Reply` gives typed access to it: `Registers()`, `Bits()`, `Data()`, `ExceptionStatus()`, `EventCounter()`.
+- The response is checked against the request before it is reported as `kOk` (quantity, byte counts, the echo of a write), and `Reply` gives typed access to it: `Registers()`, `WideRegisters()`, `Bits()`, `Data()`, `ExceptionStatus()`, `EventCounter()`.
 
 `examples/core/example_core.cpp` is a complete program, and `examples/core/example_event_loop.cpp` runs a client with pipelined requests and timeouts in a single-threaded `poll()` loop.
 
@@ -471,17 +472,47 @@ The library reads a frame in several small pieces. If your medium delivers whole
 
 The `MemoryTransport` class is provided for testing purposes only.
 
-### Wire format and 32-bit floats
+### Wire format and 32-bit values
 
-Byte and word order are configurable via `WireFormatOptions` (defaults: big-endian byte order, high word first for 32-bit values). This allows interoperability with **Enron Modbus** and other little-endian or custom wire formats.
+Modbus registers have 16 bits, and the specification does not say how a value of 32 bits is sent. Devices do it in one of two ways. Find out which from the device's register list: if the floats are at 100, 102, 104, each takes two registers; if they are at 7001, 7002, 7003, each has one address of its own.
 
-- **Byte order**: `ByteOrder::BigEndian` (default, standard Modbus) or `ByteOrder::LittleEndian` (e.g. Enron Modbus).
-- **Word order**: For 32-bit values in two consecutive registers, `WordOrder::HighWordFirst` (default) or `WordOrder::LowWordFirst`.
-- Pass options when constructing master or slave: `RtuMaster(transport, options)`, `TcpSlave(unit_id, options)`, etc.
+| | Two registers per value | Wide registers (Enron, Daniel) |
+|---|---|---|
+| Two floats from address A are at | A and A+2 | A and A+1 |
+| Quantity in the request | 4 | 2 |
+| Bytes in the response | 8 | 8 |
+| Master | `ReadFloats`, `WriteFloats` | `ReadWideFloats`, `WriteSingleWideFloat`, `WriteMultipleWideFloats`; `ReadWideHoldingRegisters`, `ReadWideInputRegisters`, `WriteSingleWideRegister`, `WriteMultipleWideRegisters` |
+| Slave | `AddFloatRange`, `SetFloat` | `AddWideHoldingRegisters`, `AddWideInputRegisters`, `SetWideHoldingFloat`, `SetWideHoldingRegister`, ... |
 
-**Master float API**: `ReadFloats(slave_id, start_address, count)` and `WriteFloats(slave_id, start_address, values)` read/write 32-bit floats as two registers each. Count is in floats by default (Enron-style); optional `FloatCountSemantics` in `WireFormatOptions` can use register count instead.
+**Byte and word order** are set with `WireFormatOptions` when you construct a master or slave: `RtuMaster(transport, options)`, `TcpSlave(unit_id, options)`.
 
-**Slave float API**: `AddFloatRange(start_register, register_count)` reserves a range of registers for floats (register_count must be even). `SetFloat(float_index, value)` sets a float by index. Single-register writes to that range are rejected; use the float APIs or multi-register writes for that range.
+- **Byte order**: `ByteOrder::BigEndian` (default, standard Modbus) or `ByteOrder::LittleEndian`, for every register.
+- **Word order**: `WordOrder::HighWordFirst` (default) or `WordOrder::LowWordFirst`, for values of 32 bits, whichever way they are sent.
+
+**Two registers per value.** `ReadFloats(unit_id, start_address, count)` and `WriteFloats(unit_id, start_address, values)`. The count is in floats; `FloatCountSemantics` in the options makes it a register count. On a slave, `AddFloatRange(start_register, register_count)` reserves registers for floats (an even number), and `SetFloat(float_index, value)` sets one. Writes of single registers in that range are refused.
+
+**Wide registers.** The convention comes from Enron's and Daniel's flow computers, where 3001 to 3999 are registers of 16 bits, 5001 to 5999 integers of 32 bits and 7001 to 7999 floats. In the library any address can be wide, next to others that are not:
+
+```cpp
+supermb::TcpSlave slave(1);
+slave.AddHoldingRegisters({3001, 100});
+slave.AddWideHoldingRegisters({5001, 100});
+slave.AddWideHoldingRegisters({7001, 100});
+slave.SetWideHoldingFloat(7001, 101.325F);
+
+auto pressures = master.ReadWideFloats(1, 7001, 4);        // four floats: quantity 4, 16 bytes
+master.WriteSingleWideRegister(1, 5001, 1234567);          // function code 6, with four bytes of data
+```
+
+- The address on the wire is the register number: 7001 is sent as 7001, with nothing subtracted.
+- A request holds at most 62 values to read and 61 to write.
+- A write with function code 6 carries four bytes of data, and so does its response. An RTU frame does not say how long it is, so both sides have to know which addresses are wide: a slave does from what you added, and a master from the call you make.
+- In the core: `Request::ReadWideHoldingRegisters()` and its companions with `Reply::WideRegisters()`, and `IsWideHoldingRegister()`, `ReadWideHoldingRegisters()`, `WriteWideHoldingRegisters()` and the same for input registers in your `DataModel`. If you use `RtuFraming::Decoder` on its own, tell it with `SetWideWrites()`.
+- Not supported: reading event logs and hourly or daily archives, for which these devices use registers 32, 701 and 702 and put a record number where the quantity goes. `Request::Pdu()` can send such a request.
+
+Function codes 3 and 6 are tested against published example frames. Function code 16 follows from them (the quantity counts values, with four bytes for each), because no source we could read prints an example. Nothing here has been tried against a real flow computer.
+
+`examples/blocking/example_enron.cpp` is a complete program.
 
 ## Implementation Status
 
@@ -632,7 +663,7 @@ make
 
 [`examples/README.md`](examples/README.md) says which example to start from for your kind of project, and how to write a transport of your own. The blocking examples build wherever the transports do (Linux, macOS, Windows); `example_event_loop` and `example_core_tcp_server` run their own `poll()` loop and are built on Linux only. The examples are sorted by layer (`examples/core/`, `examples/blocking/`, `examples/transports/`); `tools/` holds the programs that the test scripts run against other Modbus software.
 
-`examples/platforms/` holds complete firmware projects, each with its own build and README: [`cortex-m`](examples/platforms/cortex-m/) is an RTU server on a Cortex-M3 without an operating system (6.8 kB of flash, 744 bytes of RAM, on the core alone), and [`esp32`](examples/platforms/esp32/) is an ESP-IDF project with a Modbus TCP server over Wi-Fi and an RTU server on the USB port. CI runs both in emulators.
+`examples/platforms/` holds complete firmware projects, each with its own build and README: [`cortex-m`](examples/platforms/cortex-m/) is an RTU server on a Cortex-M3 without an operating system (7.2 kB of flash, 752 bytes of RAM, on the core alone), and [`esp32`](examples/platforms/esp32/) is an ESP-IDF project with a Modbus TCP server over Wi-Fi and an RTU server on the USB port. CI runs both in emulators.
 
 ## Testing
 

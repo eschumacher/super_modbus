@@ -8,7 +8,7 @@
 namespace supermb {
 
 /**
- * @brief Meaning of "count" in float read/write API.
+ * @brief Meaning of "count" in MasterBase::ReadFloats(), which reads two registers per float.
  */
 enum class FloatCountSemantics {
   /** Count = number of 32-bit floats; wire quantity = 2*count registers */
@@ -28,7 +28,7 @@ using FloatRange = std::pair<uint16_t, uint16_t>;
 struct WireFormatOptions {
   ByteOrder byte_order{ByteOrder::BigEndian};
   WordOrder word_order{WordOrder::HighWordFirst};
-  /** When using ReadFloats/WriteFloats: meaning of count (default CountIsFloatCount for Enron-style). */
+  /** For ReadFloats(): meaning of count (default CountIsFloatCount). */
   std::optional<FloatCountSemantics> float_count_semantics{};
   /** Optional: only allow float read/write in [start_register, start_register + register_count). */
   std::optional<FloatRange> float_range{};

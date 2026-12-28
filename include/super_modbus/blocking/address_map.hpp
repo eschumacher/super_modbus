@@ -22,6 +22,8 @@ class AddressMap {
     }
   }
 
+  [[nodiscard]] bool Has(int address) const { return !data_.empty() && data_.count(address) != 0; }
+
   bool Set(int address, DataType value) {
     const auto value_iter = data_.find(address);
     if (value_iter != data_.end()) {

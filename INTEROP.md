@@ -5,7 +5,7 @@ following the checklist below.
 
 | Counterpart | Its role | Ours | Over | Last checked |
 |---|---|---|---|---|
-| [pymodbus](https://github.com/pymodbus-dev/pymodbus) 3.17.0 | client | `TcpServer`, `UdpServer`, `TcpSlave`, `RtuSlave` | TCP, RTU over TCP, UDP, RTU on virtual serial ports | CI |
+| [pymodbus](https://github.com/pymodbus-dev/pymodbus) 3.17.0 | client | `TcpServer`, `UdpServer`, `TcpSlave`, `RtuSlave` | TCP, RTU over TCP, ASCII over TCP, UDP, RTU on virtual serial ports | CI |
 | pymodbus 3.17.0 | server | `TcpMaster`, `RtuMaster` | TCP, RTU on virtual serial ports | CI |
 | [mbpoll](https://github.com/epsilonrt/mbpoll) 1.4 on [libmodbus](https://libmodbus.org) 3.1 | master | `RtuSlave`, `TcpSlave` | RTU on virtual serial ports, TCP | CI |
 | mbpoll on libmodbus | master | the Cortex-M3 firmware in QEMU | RTU on an emulated UART | 2026-12-26, by hand |

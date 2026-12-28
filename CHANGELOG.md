@@ -13,6 +13,11 @@ change the API; the "Changed" and "Removed" sections say how.
   late replies, the trace and the counters work as with Modbus TCP. A unit id is an address on a line: each unit
   answers to its own id only, and unit 0 is a broadcast. Bytes that are no frame are skipped and not a reason to
   disconnect.
+- **`TcpServer` speaks ASCII over TCP**: `server.SetFraming(TcpFraming::kAscii)`, with unit ids, the request
+  function, late replies, the trace and the counters as with RTU over TCP. What lies between two frames is
+  skipped. `kMaxTcpServerFrame` is the largest frame the server reads or writes in any framing, and the room a
+  send function has: 513 bytes, where it was 260. `example_tcp_server [port] ascii` runs one, and pymodbus is run
+  against it in CI.
 - **`UdpServer`** (`super_modbus/transports/udp_server.hpp`): a Modbus server on a UDP port, for one unit or
   many, that answers every datagram where it came from. `Bind()`, `Poll()`, `Wake()` and `CanWake()`,
   `AddUnit()` and `RemoveUnit()`, `CurrentClient()` (the sender's address and port, as `UdpClient`),

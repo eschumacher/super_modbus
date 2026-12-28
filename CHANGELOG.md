@@ -316,5 +316,5 @@ Never tagged.
 
 The first version. Never tagged.
 
-[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.4.0
 [0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

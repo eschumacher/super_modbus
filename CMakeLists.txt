@@ -187,8 +187,11 @@ if (BUILD_EXAMPLES)
 
     # examples/blocking: masters and slaves over a transport that is not the library's
     add_executable(example_loopback examples/blocking/example_master_slave_loopback.cpp)
-    target_link_libraries(example_loopback PRIVATE ${PROJECT_NAME})
-    super_modbus_warnings(example_loopback)
+    add_executable(example_enron examples/blocking/example_enron.cpp)
+    foreach (example example_loopback example_enron)
+        target_link_libraries(${example} PRIVATE ${PROJECT_NAME})
+        super_modbus_warnings(${example})
+    endforeach()
 
     if (SUPER_MODBUS_HAS_TRANSPORTS)
         # examples/transports: complete programs on the library's own sockets and serial ports

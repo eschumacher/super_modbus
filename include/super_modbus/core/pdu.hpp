@@ -24,6 +24,13 @@ constexpr uint16_t kMaxWriteBits = 1968;
 constexpr uint16_t kMaxReadRegisters = 125;
 constexpr uint16_t kMaxWriteRegisters = 123;
 constexpr uint16_t kMaxReadWriteWriteRegisters = 121;
+
+// Wide registers (32 bits at each address, as in Enron Modbus) are in no specification: as many as fit in a PDU
+constexpr uint16_t kMaxReadWideRegisters = 62;
+constexpr uint16_t kMaxWriteWideRegisters = 61;
+/** @brief A write of one wide register (function code 6), and its response: function code, address, four bytes. */
+constexpr size_t kWriteWideRegisterPduSize = 7;
+
 constexpr uint16_t kMaxFifoRegisters = 31;
 constexpr uint8_t kMaxFileRecordByteCount = 245;
 constexpr uint8_t kMaxFileReadRequestByteCount = 245;

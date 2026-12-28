@@ -14,7 +14,7 @@ And by hardware, as projects of their own:
 
 | Directory | What it is | Layer |
 |---|---|---|
-| [`examples/platforms/cortex-m/`](platforms/cortex-m/) | Firmware for a Cortex-M without an operating system: an RTU server in 6.8 kB of flash and 744 bytes of RAM. Runs in QEMU. | core |
+| [`examples/platforms/cortex-m/`](platforms/cortex-m/) | Firmware for a Cortex-M without an operating system: an RTU server in 7.2 kB of flash and 752 bytes of RAM. Runs in QEMU. | core |
 | [`examples/platforms/esp32/`](platforms/esp32/) | An ESP-IDF project: a Modbus TCP server over Wi-Fi and an RTU server on the USB port. Runs in Espressif's QEMU. | everything |
 
 ## Where to start
@@ -31,6 +31,7 @@ And by hardware, as projects of their own:
 | Several devices to publish behind one address, or the need to know which client asks | `transports/example_tcp_units.cpp` | everything |
 | An OS and data to publish to one client, or on a serial line | `transports/example_slave.cpp` | everything |
 | Devices on a serial line that TCP clients should reach | `transports/example_gateway.cpp` | core and transports |
+| A flow computer, or another device with 32-bit values at one address each | `blocking/example_enron.cpp` | masters and slaves |
 | No hardware at all | `core/example_core.cpp`, `blocking/example_master_slave_loopback.cpp` | |
 
 ## `examples/core/`: the core only
@@ -83,6 +84,10 @@ A master and a slave in one process joined by `MemoryTransport`. No hardware, no
 ```bash
 ./build/example_loopback
 ```
+
+### `example_enron.cpp`
+
+Registers of 32 bits at one address, as flow computers have them (Enron or Daniel Modbus): a slave with integers from 5001 and floats from 7001, and a master that reads and writes them.
 
 ## `examples/transports/`: complete programs
 

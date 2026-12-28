@@ -44,6 +44,9 @@ class RegisterBank : public core::DataModel {
 
   AddressMap<uint16_t> &HoldingRegisters() { return holding_registers_; }
   AddressMap<uint16_t> &InputRegisters() { return input_registers_; }
+  /** @brief Registers of 32 bits at each address (Enron Modbus). They go before a 16-bit register at the same one. */
+  AddressMap<uint32_t> &WideHoldingRegisters() { return wide_holding_registers_; }
+  AddressMap<uint32_t> &WideInputRegisters() { return wide_input_registers_; }
   AddressMap<bool> &Coils() { return coils_; }
   AddressMap<bool> &DiscreteInputs() { return discrete_inputs_; }
 
@@ -63,6 +66,11 @@ class RegisterBank : public core::DataModel {
   ExceptionCode ReadInputRegisters(uint16_t address, core::MutableRegisterView out) override;
   ExceptionCode WriteCoils(uint16_t address, core::BitView values) override;
   ExceptionCode WriteHoldingRegisters(uint16_t address, core::RegisterView values) override;
+  bool IsWideHoldingRegister(uint16_t address) override { return wide_holding_registers_.Has(address); }
+  bool IsWideInputRegister(uint16_t address) override { return wide_input_registers_.Has(address); }
+  ExceptionCode ReadWideHoldingRegisters(uint16_t address, core::MutableWideRegisterView out) override;
+  ExceptionCode ReadWideInputRegisters(uint16_t address, core::MutableWideRegisterView out) override;
+  ExceptionCode WriteWideHoldingRegisters(uint16_t address, core::WideRegisterView values) override;
   ExceptionCode ReadFifo(uint16_t address, core::MutableRegisterView out, uint16_t &count) override;
   ExceptionCode ReadFileRecord(uint16_t file, uint16_t record, core::MutableRegisterView out) override;
   ExceptionCode WriteFileRecord(uint16_t file, uint16_t record, core::RegisterView values) override;
@@ -102,6 +110,8 @@ class RegisterBank : public core::DataModel {
   void (*unlock_)(void *){nullptr};
   AddressMap<uint16_t> holding_registers_{};
   AddressMap<uint16_t> input_registers_{};
+  AddressMap<uint32_t> wide_holding_registers_{};
+  AddressMap<uint32_t> wide_input_registers_{};
   AddressMap<bool> coils_{};
   AddressMap<bool> discrete_inputs_{};
   std::unordered_map<uint16_t, std::vector<uint16_t>> fifos_{};

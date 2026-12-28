@@ -441,6 +441,7 @@ jobs:
         timeout 30 ./build/example_gateway
         timeout 30 ./build/example_tcp_units
         timeout 30 ./build/example_loopback
+        timeout 30 ./build/example_enron
 
     - name: Run the master example against the three TCP server examples
       run: |

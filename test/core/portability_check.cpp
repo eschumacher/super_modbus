@@ -56,6 +56,7 @@ inline Status UseEventClient() {
   Client<RtuFraming> client;
   uint8_t tx[RtuFraming::kMaxAduSize];
   const uint16_t values[2] = {1, 2};
+  const uint32_t wide_values[2] = {FloatToBits(1.5F), 2};
   const bool bits[2] = {true, false};
   const FileRecordRef records[1] = {{4, 1, 2}};
   const Request requests[] = {
@@ -80,6 +81,10 @@ inline Status UseEventClient() {
       Request::ReadDeviceIdentification(1),
       Request::ReadDeviceIdentification(1, DeviceIdCode::kIndividual, device_id::kProductCode),
       Request::Pdu(1, ByteView(tx, 1)),
+      Request::ReadWideHoldingRegisters(1, 7001, 1),
+      Request::ReadWideInputRegisters(1, 7001, 1),
+      Request::WriteSingleWideRegister(1, 7001, 1, WordOrder::LowWordFirst),
+      Request::WriteMultipleWideRegisters(1, 7001, wide_values),
   };
   Reply reply;
   for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); ++i) {
@@ -90,6 +95,7 @@ inline Status UseEventClient() {
     uint16_t status_word = 0;
     uint16_t event_count = 0;
     (void)reply.Registers();
+    (void)reply.WideRegisters().size();
     (void)reply.Bits();
     (void)reply.Data();
     (void)reply.ExceptionStatus();

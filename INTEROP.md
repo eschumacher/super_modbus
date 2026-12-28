@@ -13,6 +13,7 @@ following the checklist below.
 | [esp-modbus](https://github.com/espressif/esp-modbus) on an ESP32-S3 | slave | `TcpMaster` | TCP over Wi-Fi | not yet |
 | A PC's Modbus master | master | the ESP32 example on an ESP32-S3 | TCP over Wi-Fi | not yet |
 | A PC's Modbus master on Windows | master | the ESP32 example on an ESP32-S3 | RTU over USB | not yet |
+| A flow computer or RTU that speaks Enron (Daniel) Modbus | slave | a master's `ReadWideFloats()` and `WriteSingleWideFloat()` | TCP or RTU | not yet; function codes 3 and 6 are tested against published example frames |
 | An RS-485 device | slave | `RtuMaster` with `SerialTransport` and a USB RS-485 adapter | RTU at 9600 to 115200 baud | not yet |
 | [Modbus Poll](https://www.modbustools.com/modbus_poll.html) on Windows | master | `RtuSlave`, `TcpSlave` | RTU, TCP | not recorded |
 

@@ -34,6 +34,18 @@ ExceptionCode WriteAll(AddressMap<Value> &map, uint16_t address, const View &val
   return ExceptionCode::kNone;
 }
 
+ExceptionCode ReadAllWide(const AddressMap<uint32_t> &map, uint16_t address, core::MutableWideRegisterView out,
+                          WordOrder word_order) {
+  for (int i = 0; i < out.size(); ++i) {
+    const auto value = map[address + i];
+    if (!value.has_value()) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+    out.Set(i, *value, word_order);
+  }
+  return ExceptionCode::kNone;
+}
+
 constexpr uint32_t FileKey(uint16_t file, uint16_t record) {
   return (static_cast<uint32_t>(file) << 16) | record;
 }
@@ -106,6 +118,29 @@ ExceptionCode RegisterBank::WriteHoldingRegisters(uint16_t address, core::Regist
     return ExceptionCode::kNone;
   }
   return WriteAll(holding_registers_, address, values);
+}
+
+ExceptionCode RegisterBank::ReadWideHoldingRegisters(uint16_t address, core::MutableWideRegisterView out) {
+  const Guard guard(*this);
+  return ReadAllWide(wide_holding_registers_, address, out, word_order_);
+}
+
+ExceptionCode RegisterBank::ReadWideInputRegisters(uint16_t address, core::MutableWideRegisterView out) {
+  const Guard guard(*this);
+  return ReadAllWide(wide_input_registers_, address, out, word_order_);
+}
+
+ExceptionCode RegisterBank::WriteWideHoldingRegisters(uint16_t address, core::WideRegisterView values) {
+  const Guard guard(*this);
+  for (int i = 0; i < values.size(); ++i) {
+    if (!wide_holding_registers_.Has(address + i)) {
+      return ExceptionCode::kIllegalDataAddress;
+    }
+  }
+  for (int i = 0; i < values.size(); ++i) {
+    wide_holding_registers_.Set(address + i, values.Get(i, word_order_));
+  }
+  return ExceptionCode::kNone;
 }
 
 ExceptionCode RegisterBank::ReadFifo(uint16_t address, core::MutableRegisterView out, uint16_t &count) {

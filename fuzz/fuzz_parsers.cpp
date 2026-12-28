@@ -36,6 +36,13 @@ void Parse(ByteView response, ByteView request, uint16_t count, supermb::ByteOrd
       sum += registers[i];
     }
   }
+  WideRegisterView wide_registers;
+  if (ParseWideRegisters(response, count, order, wide_registers) == Status::kOk) {
+    Require(wide_registers.size() == count);
+    for (size_t i = 0; i < wide_registers.size(); ++i) {
+      sum += wide_registers[i];
+    }
+  }
   BitView bits;
   if (ParseBits(response, count, bits) == Status::kOk) {
     Require(bits.size() == count);

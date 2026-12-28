@@ -26,11 +26,13 @@ add_executable(super_modbus_tests
     core/test_core_framing.cpp
     core/test_core_server.cpp
     core/test_core_units.cpp
+    core/test_core_wide.cpp
     core/test_core_client.cpp
     core/test_core_event_client.cpp
     blocking/test_facade_io.cpp
     blocking/test_memory_transport.cpp
     blocking/test_waiting.cpp
+    blocking/test_wide.cpp
 )
 # The target cannot be called run_tests: Visual Studio generators have a built-in RUN_TESTS target, and names differing
 # only in case collide there. The program keeps its name.

@@ -42,6 +42,14 @@ struct Adu {
   ByteView pdu;
 };
 
+/**
+ * @brief Says whether a write of one register (function code 6) to this unit and address carries four bytes, because
+ *        the register is a wide one (32 bits at one address, as in Enron Modbus), and not two.
+ *
+ * Only an RTU decoder has to be told: such a frame does not say how long it is.
+ */
+typedef bool (*WideWriteFunction)(void *context, uint8_t unit_id, uint16_t address);
+
 /** @brief Modbus RTU: unit id, PDU, CRC-16. */
 struct RtuFraming {
   static constexpr size_t kMaxAduSize = 256;
@@ -71,8 +79,19 @@ struct RtuFraming {
         : direction_(direction),
           order_(order),
           buffer_(),
-          errors_(0) {
+          errors_(0),
+          wide_write_(nullptr),
+          wide_write_context_(nullptr) {
       Reset();
+    }
+
+    /**
+     * @brief Have `function` asked how long a write of one register is, in requests and in their responses. A null
+     *        function, the default: always as in the specification.
+     */
+    void SetWideWrites(WideWriteFunction function, void *context = nullptr) {
+      wide_write_ = function;
+      wide_write_context_ = context;
     }
 
     /** @brief Consume bytes from `in` until a frame is complete (true) or `in` is empty (false). */
@@ -169,7 +188,10 @@ struct RtuFraming {
     /** @brief Look for a frame at the start of the buffer, dropping bytes that cannot begin one. */
     bool Scan() {
       while (size_ >= kMinFrameSize) {
-        const PduLength length = DeterminePduLength(direction_, ByteView(buffer_ + 1, size_ - 1), order_);
+        PduLength length = DeterminePduLength(direction_, ByteView(buffer_ + 1, size_ - 1), order_);
+        if (IsWideWrite()) {
+          length.size = kWriteWideRegisterPduSize;
+        }
         if (length.kind == PduLength::kUnknown) {
           if (FindCrcMatch(size_)) {
             return true;
@@ -194,6 +216,12 @@ struct RtuFraming {
       return false;
     }
 
+    /** @brief Whether what is at the start of the buffer (at least kMinFrameSize bytes) writes one wide register. */
+    bool IsWideWrite() const {
+      return wide_write_ != nullptr && buffer_[1] == static_cast<uint8_t>(FunctionCode::kWriteSingleReg) &&
+             wide_write_(wide_write_context_, buffer_[0], LoadU16(buffer_ + 2, order_));
+    }
+
     /** @brief Give up on the first byte: no frame starts there. */
     void Drop() {
       if (!dropping_) {
@@ -212,6 +240,8 @@ struct RtuFraming {
     uint16_t crc_;
     size_t crc_size_;
     uint32_t errors_;
+    WideWriteFunction wide_write_;
+    void *wide_write_context_;
     bool dropping_;  // bytes are being dropped in search of a frame: one error, however many bytes it takes
   };
 };
@@ -249,6 +279,9 @@ struct AsciiFraming {
           errors_(0) {
       Reset();
     }
+
+    /** @brief Does nothing: these frames say how long they are. */
+    void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
 
     /** @brief Consume bytes from `in` until a frame is complete (true) or `in` is empty (false). */
     bool Next(ByteView &in) {
@@ -369,6 +402,9 @@ struct MbapFraming {
           errors_(0) {
       Reset();
     }
+
+    /** @brief Does nothing: these frames say how long they are. */
+    void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
 
     /** @brief Consume bytes from `in` until a frame is complete (true) or `in` is empty (false). */
     bool Next(ByteView &in) {

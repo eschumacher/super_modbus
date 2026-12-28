@@ -12,6 +12,20 @@ change the API; the "Changed" and "Removed" sections say how.
   serial devices which speak Modbus ASCII through a TCP connection. Unit ids, the request function, late replies,
   the trace and the counters work as with RTU over TCP. A frame begins at its colon, so what lies between two
   frames is skipped. `example_tcp_server [port] ascii` runs one, and pymodbus is run against it in CI.
+- **Enron (Daniel) Modbus: registers of 32 bits at one address**, called wide registers here. The quantity of a
+  request counts values, and each takes four bytes, also in a write with function code 6. They work on every
+  framing and transport, next to registers of 16 bits in the same device.
+  - Masters: `ReadWideHoldingRegisters()`, `ReadWideInputRegisters()`, `WriteSingleWideRegister()`,
+    `WriteMultipleWideRegisters()`, `ReadWideFloats()`, `WriteSingleWideFloat()` and `WriteMultipleWideFloats()`.
+  - Slaves: `AddWideHoldingRegisters()`, `AddWideInputRegisters()` and setters and getters for integers and floats.
+  - Core: requests of the same names in `core::Request`, with `core::Reply::WideRegisters()`; and for a server,
+    `IsWideHoldingRegister()`, `IsWideInputRegister()`, `ReadWideHoldingRegisters()`, `ReadWideInputRegisters()` and
+    `WriteWideHoldingRegisters()` in `core::DataModel`. A model that does not override them has none, as before.
+  - `core::RtuFraming::Decoder::SetWideWrites()`, for programs that use the decoder on its own: an RTU frame with
+    function code 6 does not say how long it is. Clients, sessions, slaves and `TcpServer` do this themselves.
+  - `core::FloatToBits()` and `core::BitsToFloat()`, and `examples/blocking/example_enron.cpp`.
+  - What it costs: 440 bytes of flash in the Cortex-M example, which does not use it (6760 before, 7200 now), so
+    its budget is 7424 bytes instead of 7168. No measurable change in latency.
 - `kMaxTcpServerFrame` (`super_modbus/transports/tcp_server.hpp`): the largest frame a `TcpServer` reads or
   writes in any framing.
 
@@ -20,6 +34,12 @@ change the API; the "Changed" and "Removed" sections say how.
 - **The frame a `TcpServer` send function is shown (`SetOnSend()`) has room for `kMaxTcpServerFrame` bytes,
   513**, where it had room for `core::MbapFraming::kMaxAduSize`, 260. A function that relied on 260 goes on
   working; one that fills the room it is given writes more.
+
+### Fixed
+
+- The README and the comments said that `ReadFloats()` and `ByteOrder::LittleEndian` are what Enron Modbus uses.
+  They are not: `ReadFloats()` reads two registers of 16 bits per float, and Enron devices send the high byte first.
+  Neither has changed. For Enron devices, use the calls above.
 
 ## [0.4.0] - 2026-12-27
 

@@ -105,13 +105,35 @@ class MasterBase {
                                                            core::Span<const uint16_t> write_values);
 
   /**
-   * @brief Read 32-bit floats from holding registers, two registers per float (as Enron Modbus does).
+   * @brief Read 32-bit floats from holding registers, two registers per float.
+   *
+   * For a device that keeps a whole float at each address, as in Enron Modbus, use ReadWideFloats().
+   *
    * @param count Number of floats, or number of registers if WireFormatOptions::float_count_semantics is
    *        CountIsRegisterCount
    */
   Result<std::vector<float>> ReadFloats(uint8_t unit_id, uint16_t start_address, uint16_t count);
   /** @brief Write 32-bit floats to holding registers, two registers per float. */
   Result<void> WriteFloats(uint8_t unit_id, uint16_t start_address, core::Span<const float> values);
+
+  // Wide registers: 32 bits at each address, as in Enron (Daniel) Modbus, where 5001 to 5999 are integers and 7001 to
+  // 7999 floats. `count` is the number of values, which is what goes into the request; the word order is that of the
+  // options. The addresses are sent as they are given: register 7001 is address 7001.
+
+  /** @brief Read up to 62 wide holding registers (function code 3). */
+  Result<std::vector<uint32_t>> ReadWideHoldingRegisters(uint8_t unit_id, uint16_t start_address, uint16_t count);
+  /** @brief Read up to 62 wide input registers (function code 4). */
+  Result<std::vector<uint32_t>> ReadWideInputRegisters(uint8_t unit_id, uint16_t start_address, uint16_t count);
+  /** @brief Write one wide register (function code 6, with four bytes of data). */
+  Result<void> WriteSingleWideRegister(uint8_t unit_id, uint16_t address, uint32_t value);
+  /** @brief Write up to 61 wide registers (function code 16). */
+  Result<void> WriteMultipleWideRegisters(uint8_t unit_id, uint16_t start_address, core::Span<const uint32_t> values);
+  /** @brief Read up to 62 floats from wide holding registers (function code 3), one address per float. */
+  Result<std::vector<float>> ReadWideFloats(uint8_t unit_id, uint16_t start_address, uint16_t count);
+  /** @brief Write one float to a wide register (function code 6). */
+  Result<void> WriteSingleWideFloat(uint8_t unit_id, uint16_t address, float value);
+  /** @brief Write up to 61 floats to wide registers (function code 16), one address per float. */
+  Result<void> WriteMultipleWideFloats(uint8_t unit_id, uint16_t start_address, core::Span<const float> values);
 
   /** @brief Read the eight exception status outputs (function code 7). */
   Result<uint8_t> ReadExceptionStatus(uint8_t unit_id);

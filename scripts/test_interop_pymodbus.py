@@ -492,7 +492,7 @@ def wait_for_udp_port(port, seconds=5.0):
 
 
 def pymodbus_against_rtu_over_tcp_and_udp():
-    print("\n8. pymodbus client against TcpServer with RTU framing, and against UdpServer")
+    print("\n8. pymodbus client against TcpServer with RTU and with ASCII framing, and against UdpServer")
     port = free_port()
     server = start(os.path.join(BUILD, "example_tcp_server"), str(port), "rtu")
     if wait_for_port(port):
@@ -516,6 +516,17 @@ def pymodbus_against_rtu_over_tcp_and_udp():
         client.close()
     else:
         check("example_tcp_server rtu started", False)
+    stop(server)
+
+    port = free_port()
+    server = start(os.path.join(BUILD, "example_tcp_server"), str(port), "ascii")
+    if wait_for_port(port):
+        client = ModbusTcpClient("127.0.0.1", port=port, framer=FramerType.ASCII, timeout=2, retries=0)
+        check("ASCII over TCP: connect", client.connect())
+        exercise(client, 1, "ASCII over TCP")
+        client.close()
+    else:
+        check("example_tcp_server ascii started", False)
     stop(server)
 
     port = free_port()

@@ -4,6 +4,23 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
+## [Unreleased]
+
+### Added
+
+- **`TcpServer` speaks ASCII over TCP**: `server.SetFraming(TcpFraming::kAscii)`, for the masters that reach
+  serial devices which speak Modbus ASCII through a TCP connection. Unit ids, the request function, late replies,
+  the trace and the counters work as with RTU over TCP. A frame begins at its colon, so what lies between two
+  frames is skipped. `example_tcp_server [port] ascii` runs one, and pymodbus is run against it in CI.
+- `kMaxTcpServerFrame` (`super_modbus/transports/tcp_server.hpp`): the largest frame a `TcpServer` reads or
+  writes in any framing.
+
+### Changed
+
+- **The frame a `TcpServer` send function is shown (`SetOnSend()`) has room for `kMaxTcpServerFrame` bytes,
+  513**, where it had room for `core::MbapFraming::kMaxAduSize`, 260. A function that relied on 260 goes on
+  working; one that fills the room it is given writes more.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

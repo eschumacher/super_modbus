@@ -70,7 +70,16 @@ enum class TcpFraming : uint8_t {
    * carries out and nobody answers.
    */
   kRtu,
+  /**
+   * ASCII over TCP: a colon, then unit id, PDU and LRC as hexadecimal text, then CR LF, as on a serial line that
+   * speaks Modbus ASCII. A frame begins at its colon, so whatever lies between two frames is skipped; unit ids are
+   * as with kRtu.
+   */
+  kAscii,
 };
+
+/** @brief The largest frame a TcpServer reads or writes, in any framing: that of Modbus ASCII. */
+constexpr size_t kMaxTcpServerFrame = core::AsciiFraming::kMaxAduSize;
 
 /** @brief Why a client of a TcpServer is no longer connected. */
 enum class TcpDisconnect : uint8_t {
@@ -323,7 +332,7 @@ class TcpServer {
    * @brief Have `function` shown every frame just before it is sent, to change it: a tool for testing clients
    *        against a server that misbehaves. A server that behaves does not need it.
    *
-   * `frame` holds the frame in its first `size` bytes, and has room for core::MbapFraming::kMaxAduSize. The
+   * `frame` holds the frame in its first `size` bytes, and has room for kMaxTcpServerFrame. The
    * function may change the bytes and `size`; with a size of 0 nothing is sent. What it leaves is sent as it is,
    * and is what a trace function sees. The counters count the reply the server made, whatever became of it. Of
    * the server, the function may call CurrentClient() and Disconnect() only.

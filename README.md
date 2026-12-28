@@ -12,7 +12,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Three layers, each usable alone**: the core, the masters and slaves, and the transports are a directory, a header and a library target each (see [Three layers](#three-layers-use-as-much-as-you-need))
 - **Ready-made transports**: TCP, UDP and serial ports for Linux, macOS and Windows in an optional library of their own, so a desktop or server program needs no I/O code; the TCP and UDP ones and the TCP server also run on an ESP32 (ESP-IDF)
 - **Firmware examples that run**: an RTU server on a bare Cortex-M3 in 6.8 kB of flash and 744 bytes of RAM, and an ESP-IDF project for the ESP32, both built and run in emulators by CI
-- **Ready-made servers**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter, in Modbus TCP or RTU over TCP; `UdpServer` does the same on a UDP port
+- **Ready-made servers**: `TcpServer` serves many clients at once from one thread, with connection limits, idle timeouts and an access filter, in Modbus TCP, RTU over TCP or ASCII over TCP; `UdpServer` does the same on a UDP port
 - **Several devices behind one address or on one line**: a server answers for any number of unit ids, each with data of its own, as a gateway, a data concentrator or a simulated plant has to
 - **A server that knows who is asking**: every request can be seen with the client that sent it before it is carried out, and be refused, ignored or answered later without keeping other clients waiting
 - **Made for links that fail**: a TCP transport that notices a dead peer and connects again by itself, RS-485 direction control on serial ports, and a trace of every frame with counters of what went wrong, on masters, slaves and the core alike
@@ -21,6 +21,7 @@ A modern C++ Modbus library designed for easy integration into any project. The 
 - **Modbus ASCII Support**: ASCII hex framing with LRC (same PDU as RTU)
 - **Modbus UDP**: Same MBAP format as TCP; use `TcpMaster`/`TcpSlave` with `UdpTransport`, or `UdpServer`
 - **RTU over TCP**: Use `RtuMaster`/`RtuSlave` with `TcpTransport`, or `TcpServer` with `SetFraming(TcpFraming::kRtu)`
+- **ASCII over TCP**: `AsciiMaster`/`AsciiSlave` with `TcpTransport`, or `TcpServer` with `SetFraming(TcpFraming::kAscii)`
 - **Master/Client Functionality**: Read and write registers from Modbus devices
 - **Slave/Server Functionality**: Process Modbus requests and respond
 - **C++17 for the blocking classes, C++11 for the core**: no dependencies beyond the standard library
@@ -361,6 +362,8 @@ server.SetFraming(supermb::TcpFraming::kRtu);     // before Listen()
 
 A unit id is then an address on a line: each unit answers to its own id only, a request for unit 0 is a broadcast that every unit carries out and nobody answers, and `transaction_id` is 0. Frames are found by their function code and CRC, so the server needs no silence between them, and bytes that are no frame are skipped and counted as `bad_frames` and not a reason to disconnect.
 
+`TcpFraming::kAscii` does the same for Modbus ASCII: frames of hexadecimal text that begin with a colon and end with CR LF, with unit ids as above. Whatever lies between two frames is skipped.
+
 One more function exists for tools that test clients: `SetOnSend(function)` is shown every frame just before it goes out and may change it or keep it back, to stand in for a device that answers wrongly. A server that is meant to behave has no use for it.
 
 #### A UDP server
@@ -617,6 +620,7 @@ make
 ./example_slave 5502                      # TCP slave ("thermostat")
 ./example_tcp_server 5502                 # TCP server for many clients (TcpServer)
 ./example_tcp_server 5502 rtu             # ... taking RTU frames over TCP
+./example_tcp_server 5502 ascii           # ... taking ASCII frames over TCP
 ./example_udp_server 5502                 # UDP server (UdpServer)
 ./example_tcp_units 5502                  # several units behind one port, and who is asking
 ./example_core_tcp_server 5502            # the same on the core alone, with its own poll() loop

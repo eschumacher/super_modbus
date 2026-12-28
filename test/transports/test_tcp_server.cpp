@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -1373,7 +1374,7 @@ TEST(TcpServerSendFunction, SeesEveryFrameBeforeItIsSentAndMayChangeOrDropIt) {
 
   const Bytes honest = OneRegister(1, 2, 0x2222);
   EXPECT_EQ(AskServer(site.server, client, ReadRequest(1, 0, 1, 2)), honest);
-  EXPECT_EQ(meddler.room, core::MbapFraming::kMaxAduSize);
+  EXPECT_EQ(meddler.room, kMaxTcpServerFrame);
 
   meddler.Do(1);
   Bytes damaged = honest;
@@ -1657,4 +1658,205 @@ TEST(TcpServerRtu, TheTraceShowsTheFramesAsTheyTravel) {
   EXPECT_EQ(AskServer(site.server, client, RtuRead(1)), RtuOneRegister(1, 0x1111));
   EXPECT_EQ(seen.received, RtuRead(1));
   EXPECT_EQ(seen.sent, RtuOneRegister(1, 0x1111));
+}
+
+// --- ASCII over TCP
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** @brief An ASCII frame: a colon, the unit id, the PDU and their LRC as hexadecimal text, CR LF. */
+Bytes AsciiFrame(uint8_t unit, const Bytes &pdu) {
+  std::array<uint8_t, core::AsciiFraming::kMaxAduSize> frame{};
+  const size_t size = core::AsciiFraming::Encode(core::Adu(unit, 0, core::ByteView(pdu.data(), pdu.size())), frame);
+  return {frame.begin(), frame.begin() + static_cast<std::ptrdiff_t>(size)};
+}
+
+Bytes Text(const char *text) {
+  return {text, text + std::strlen(text)};
+}
+
+Bytes AsciiRead(uint8_t unit) {
+  return AsciiFrame(unit, {0x03, 0, 0, 0, 1});
+}
+Bytes AsciiOneRegister(uint8_t unit, uint16_t value) {
+  return AsciiFrame(unit, {0x03, 2, static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)});
+}
+
+/** @brief A pump and a tank behind one address, as units 1 and 2, speaking ASCII over TCP. */
+struct TwoAsciiUnits {
+  TwoAsciiUnits() {
+    server.SetFraming(TcpFraming::kAscii);
+    EXPECT_TRUE(server.AddUnit(1, pump));
+    EXPECT_TRUE(server.AddUnit(2, tank));
+    EXPECT_TRUE(server.Listen("127.0.0.1", 0));
+  }
+  [[nodiscard]] TcpTransport Connect() const { return TcpTransport::Connect("127.0.0.1", server.Port(), 5000); }
+
+  Registers pump{0x1111};
+  Registers tank{0x2222};
+  TcpServer server;
+};
+
+}  // namespace
+
+TEST(TcpServerAscii, ServesAnAsciiMasterOverTcp) {
+  TcpSlave slave(7);
+  slave.AddHoldingRegisters({0, 200});
+  TcpServer server(slave);
+  server.SetFraming(TcpFraming::kAscii);
+  EXPECT_EQ(server.GetFraming(), TcpFraming::kAscii);
+  ASSERT_TRUE(server.Listen("127.0.0.1", 0));
+
+  std::atomic<bool> finished{false};
+  bool written = false;
+  std::vector<uint16_t> read;
+  size_t most = 0;
+  Status unmapped = Status::kOk;
+  std::thread client([&] {
+    TcpTransport transport = TcpTransport::Connect("127.0.0.1", server.Port(), 5000);
+    AsciiMaster master(transport);
+    const std::vector<uint16_t> values_to_write{111, 222, 333};
+    written = static_cast<bool>(master.WriteMultipleRegisters(7, 10, values_to_write));
+    const auto values = master.ReadHoldingRegisters(7, 10, 3);
+    if (values) {
+      read = *values;
+    }
+    // The longest reply there is: 125 registers, 513 characters
+    const auto all = master.ReadHoldingRegisters(7, 0, 125);
+    most = all ? all->size() : 0;
+    unmapped = master.ReadHoldingRegisters(7, 5000, 1).status();
+    finished = true;
+  });
+  EXPECT_TRUE(PollUntil(server, [&] { return finished.load(); }));
+  client.join();
+  EXPECT_TRUE(written);
+  EXPECT_EQ(read, (std::vector<uint16_t>{111, 222, 333}));
+  EXPECT_EQ(most, 125U);
+  EXPECT_EQ(unmapped, Status::kException);
+  EXPECT_EQ(slave.GetHoldingRegister(11), 222);
+
+  const core::ServerCounters counters = server.Counters();
+  EXPECT_EQ(counters.requests, 4U);
+  EXPECT_EQ(counters.replies, 4U);
+  EXPECT_EQ(counters.exceptions, 1U);
+  EXPECT_EQ(counters.bad_frames, 0U);
+}
+
+TEST(TcpServerAscii, FramesAreTextWithAColonAndAnLrc) {
+  TwoAsciiUnits site;
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(AsciiRead(1), Text(":010300000001FB\r\n"));
+  EXPECT_EQ(Collect(site.server, client, 0), Bytes{});
+  EXPECT_EQ(client.Write(Text(":010300000001FB\r\n")), 17);
+  EXPECT_EQ(Collect(site.server, client, 15), Text(":0103021111D8\r\n"));
+  // Small letters are digits too
+  EXPECT_EQ(client.Write(Text(":010300000001fb\r\n")), 17);
+  EXPECT_EQ(Collect(site.server, client, 15), Text(":0103021111D8\r\n"));
+}
+
+TEST(TcpServerAscii, EachUnitAnswersToItsOwnIdAndABroadcastIsAnsweredByNone) {
+  TwoAsciiUnits site;
+  TcpTransport client = site.Connect();
+  EXPECT_EQ(Collect(site.server, client, 0), Bytes{});
+  EXPECT_EQ(client.Write(AsciiRead(2)), 17);
+  EXPECT_EQ(Collect(site.server, client, 15), AsciiOneRegister(2, 0x2222));
+
+  const uint32_t ignored = site.server.Counters().ignored;
+  EXPECT_EQ(client.Write(AsciiRead(3)), 17);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().ignored == ignored + 1; }));
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+
+  const Bytes write = AsciiFrame(0, {0x06, 0, 5, 0x12, 0x34});
+  EXPECT_EQ(client.Write(write), static_cast<int>(write.size()));
+  EXPECT_TRUE(PollUntil(site.server, [&] { return site.server.Counters().broadcasts == 1; }));
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(site.pump.values[5], 0x1234);
+  EXPECT_EQ(site.tank.values[5], 0x1234);
+}
+
+TEST(TcpServerAscii, FramesAreFoundHoweverTheBytesArriveAndWhateverLiesBetweenThem) {
+  TwoAsciiUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  TcpTransport client = site.Connect();
+
+  // Two requests in one piece, with what is no frame before, between and after them
+  Bytes both = Text("noise\r\n");
+  const Bytes first = AsciiRead(1);
+  const Bytes second = AsciiRead(2);
+  both.insert(both.end(), first.begin(), first.end());
+  both.insert(both.end(), {0x00, 0xFF, 'x'});
+  both.insert(both.end(), second.begin(), second.end());
+  both.push_back('\n');
+  EXPECT_EQ(client.Write(both), static_cast<int>(both.size()));
+  Bytes expected = AsciiOneRegister(1, 0x1111);
+  const Bytes second_reply = AsciiOneRegister(2, 0x2222);
+  expected.insert(expected.end(), second_reply.begin(), second_reply.end());
+  EXPECT_EQ(Collect(site.server, client, expected.size()), expected);
+
+  // One request in three pieces, with the server looking in between
+  EXPECT_EQ(client.Write(Bytes(second.begin(), second.begin() + 1)), 1);
+  for (int i = 0; i < 5; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_EQ(client.Write(Bytes(second.begin() + 1, second.begin() + 9)), 8);
+  for (int i = 0; i < 5; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(client.Write(Bytes(second.begin() + 9, second.end())), 8);
+  EXPECT_EQ(Collect(site.server, client, second_reply.size()), second_reply);
+
+  // A frame whose LRC is wrong is dropped, a frame that is cut off by the next one too, and neither is a reason
+  // to disconnect; nor is what a Modbus TCP master would send
+  Bytes damaged = Text(":010300000001FC\r\n:0103000000");
+  damaged.insert(damaged.end(), second.begin(), second.end());
+  const uint32_t bad = site.server.Counters().bad_frames;
+  EXPECT_EQ(client.Write(damaged), static_cast<int>(damaged.size()));
+  EXPECT_EQ(Collect(site.server, client, second_reply.size()), second_reply);
+  EXPECT_EQ(site.server.Counters().bad_frames, bad + 2);
+  EXPECT_EQ(client.Write(ReadRequest(1, 0, 1, 1)), 12);
+  for (int i = 0; i < 10; ++i) {
+    (void)site.server.Poll(10);
+  }
+  EXPECT_EQ(site.server.Clients(), 1U);
+  EXPECT_TRUE(watcher.gone.empty());
+  EXPECT_EQ(site.server.Stats().not_modbus, 0U);
+}
+
+TEST(TcpServerAscii, TheRequestFunctionCanAnswerLaterAndTheSendFunctionSeesTheText) {
+  TwoAsciiUnits site;
+  Watcher watcher;
+  watcher.Watch(site.server);
+  watcher.decide = [](const TcpRequest &) { return core::RequestDecision::Later(); };
+  struct Sent {
+    Bytes last;
+    size_t room = 0;
+  } sent;
+  site.server.SetOnSend(
+      [](void *context, const TcpClient &, core::ByteSpan frame, size_t &size) {
+        auto &into = *static_cast<Sent *>(context);
+        into.last.assign(frame.begin(), frame.begin() + static_cast<std::ptrdiff_t>(size));
+        into.room = frame.size();
+      },
+      &sent);
+  TcpTransport client = site.Connect();
+
+  EXPECT_EQ(client.Write(AsciiRead(2)), 17);
+  EXPECT_TRUE(PollUntil(site.server, [&] { return watcher.requests.size() == 1; }));
+  EXPECT_TRUE(ReadSome(client, 0).empty());
+  EXPECT_EQ(watcher.requests[0].unit_id, 2);
+  EXPECT_EQ(watcher.requests[0].transaction_id, 0);
+  EXPECT_EQ(watcher.requests[0].function_code, 0x03);
+
+  const Bytes pdu{0x03, 2, 0xAB, 0xCD};
+  EXPECT_TRUE(site.server.Reply(watcher.ids[0], core::ByteView(pdu.data(), pdu.size())));
+  EXPECT_EQ(Collect(site.server, client, 15), AsciiOneRegister(2, 0xABCD));
+  EXPECT_EQ(sent.last, AsciiOneRegister(2, 0xABCD));
+  EXPECT_EQ(sent.room, kMaxTcpServerFrame);
+
+  watcher.decide = [](const TcpRequest &) { return core::RequestDecision::Refuse(ExceptionCode::kServerDeviceBusy); };
+  EXPECT_EQ(client.Write(AsciiRead(1)), 17);
+  EXPECT_EQ(Collect(site.server, client, 11), AsciiFrame(1, {0x83, 0x06}));
 }

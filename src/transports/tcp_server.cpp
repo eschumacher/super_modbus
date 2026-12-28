@@ -45,43 +45,82 @@ int64_t MillisecondsSince(Clock::time_point since, Clock::time_point now) {
 /**
  * @brief The session of one connection, in the framing the server had when the client connected.
  *
- * It holds a session of either kind and uses one: a few hundred bytes for each connection, and no allocation.
+ * It holds a session of every kind and uses one: about a kilobyte for each connection, and no allocation.
  */
 class Session {
  public:
   Session(TcpFraming framing, core::UnitMap &units, ByteOrder order)
-      : rtu_framing_(framing == TcpFraming::kRtu),
+      : framing_(framing),
         mbap_(units, order),
-        rtu_(units, order) {}
+        rtu_(units, order),
+        ascii_(units, order) {}
 
   size_t Process(core::ByteView &in, core::ByteSpan out) {
-    return rtu_framing_ ? rtu_.Process(in, out) : mbap_.Process(in, out);
+    switch (framing_) {
+      case TcpFraming::kRtu:
+        return rtu_.Process(in, out);
+      case TcpFraming::kAscii:
+        return ascii_.Process(in, out);
+      case TcpFraming::kMbap:
+        break;
+    }
+    return mbap_.Process(in, out);
   }
   size_t EncodeReply(const core::RequestId &to, core::ByteView pdu, core::ByteSpan out) {
-    return rtu_framing_ ? rtu_.EncodeReply(to, pdu, out) : mbap_.EncodeReply(to, pdu, out);
+    switch (framing_) {
+      case TcpFraming::kRtu:
+        return rtu_.EncodeReply(to, pdu, out);
+      case TcpFraming::kAscii:
+        return ascii_.EncodeReply(to, pdu, out);
+      case TcpFraming::kMbap:
+        break;
+    }
+    return mbap_.EncodeReply(to, pdu, out);
   }
-  /** @brief Whether the next frame can no longer be found. Never so with RTU frames, which are found by their CRC. */
-  [[nodiscard]] bool Failed() const { return rtu_framing_ ? rtu_.Failed() : mbap_.Failed(); }
-  [[nodiscard]] core::ServerCounters Counters() const { return rtu_framing_ ? rtu_.Counters() : mbap_.Counters(); }
+  /**
+   * @brief Whether the next frame can no longer be found. Never so with RTU frames, which are found by their CRC,
+   *        or with ASCII frames, which begin with a colon.
+   */
+  [[nodiscard]] bool Failed() const { return framing_ == TcpFraming::kMbap && mbap_.Failed(); }
+  [[nodiscard]] core::ServerCounters Counters() const {
+    switch (framing_) {
+      case TcpFraming::kRtu:
+        return rtu_.Counters();
+      case TcpFraming::kAscii:
+        return ascii_.Counters();
+      case TcpFraming::kMbap:
+        break;
+    }
+    return mbap_.Counters();
+  }
   void ResetCounters() {
     mbap_.ResetCounters();
     rtu_.ResetCounters();
+    ascii_.ResetCounters();
   }
   void Configure(bool accept_any_unit, core::TraceFunction trace, core::RequestFunction on_request, void *context) {
-    if (rtu_framing_) {
-      rtu_.SetTrace(trace, context);
-      rtu_.SetOnRequest(on_request, context);
-    } else {
-      mbap_.SetAcceptAnyUnitId(accept_any_unit);
-      mbap_.SetTrace(trace, context);
-      mbap_.SetOnRequest(on_request, context);
+    switch (framing_) {
+      case TcpFraming::kRtu:
+        rtu_.SetTrace(trace, context);
+        rtu_.SetOnRequest(on_request, context);
+        return;
+      case TcpFraming::kAscii:
+        ascii_.SetTrace(trace, context);
+        ascii_.SetOnRequest(on_request, context);
+        return;
+      case TcpFraming::kMbap:
+        break;
     }
+    mbap_.SetAcceptAnyUnitId(accept_any_unit);
+    mbap_.SetTrace(trace, context);
+    mbap_.SetOnRequest(on_request, context);
   }
 
  private:
-  bool rtu_framing_;
+  TcpFraming framing_;
   core::ServerSession<core::MbapFraming> mbap_;
   core::ServerSession<core::RtuFraming> rtu_;
+  core::ServerSession<core::AsciiFraming> ascii_;
 };
 
 struct Connection {
@@ -356,7 +395,7 @@ int TcpServer::Impl::Receive(Connection &connection, Clock::time_point now) {
 
   const core::ServerCounters before = connection.session.Counters();
   core::ByteView in(received, static_cast<size_t>(count));
-  uint8_t reply[core::MbapFraming::kMaxAduSize];
+  uint8_t reply[kMaxTcpServerFrame];
   while (const size_t size = connection.session.Process(in, reply)) {
     Deliver(connection, reply, size, now);
     if (connection.done) {
@@ -365,7 +404,8 @@ int TcpServer::Impl::Receive(Connection &connection, Clock::time_point now) {
   }
   const core::ServerCounters after = connection.session.Counters();
   if (connection.session.Failed()) {
-    // Not Modbus TCP: there is no way to find the next frame in it. RTU frames are found again by their CRC.
+    // Not Modbus TCP: there is no way to find the next frame in it. RTU frames are found again by their CRC,
+    // and ASCII frames by their colon.
     Drop(connection, TcpDisconnect::kNotModbus);
   }
   return static_cast<int>((after.requests - before.requests) + (after.deferred - before.deferred));
@@ -686,7 +726,7 @@ bool TcpServer::Reply(const TcpRequestId &to, core::ByteView pdu) {
   if (connection == nullptr) {
     return false;
   }
-  std::array<uint8_t, core::MbapFraming::kMaxAduSize> frame{};
+  std::array<uint8_t, kMaxTcpServerFrame> frame{};
   const size_t size = connection->session.EncodeReply(to.request, pdu, frame);
   if (size == 0) {
     return false;

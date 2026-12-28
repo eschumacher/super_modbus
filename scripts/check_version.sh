@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks that the version in CMakeLists.txt is also the one in include/super_modbus/core/version.hpp and in the vcpkg
-# port (the Conan recipe reads it from CMakeLists.txt), that it has an entry in CHANGELOG.md and, when a tag is given,
-# that the tag is that version too.
+# port (the Conan recipe reads it from CMakeLists.txt), that it is the newest version in CHANGELOG.md and, when a tag is
+# given, that the tag is that version too.
 #
 # Usage: scripts/check_version.sh [tag]      e.g. scripts/check_version.sh v0.2.0
 # With --notes it prints that version's changelog section instead (the text of the release notes).
@@ -27,6 +27,14 @@ for PLACE in "$HEADER (SUPER_MODBUS_VERSION):$HEADER_VERSION" "$HEADER (MAJOR, M
         exit 1
     fi
 done
+
+# The first "## [x.y.z]" heading is the newest release; "## [Unreleased]" does not count. Without this, a release that
+# is written up in the changelog but bumped nowhere else passes, as the section of the version before is still there.
+NEWEST=$(sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' CHANGELOG.md | sed -n '1p')
+if [ -n "$NEWEST" ] && [ "$NEWEST" != "$VERSION" ]; then
+    echo "error: CMakeLists.txt says version $VERSION, but the newest section in CHANGELOG.md is $NEWEST" >&2
+    exit 1
+fi
 
 # The lines between "## [VERSION]" and the next "## " heading or the link definitions at the end
 NOTES=$(awk -v version="$VERSION" '

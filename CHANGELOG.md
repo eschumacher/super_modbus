@@ -4,7 +4,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-28
 
 ### Added
 
@@ -24,8 +24,8 @@ change the API; the "Changed" and "Removed" sections say how.
   - `core::RtuFraming::Decoder::SetWideWrites()`, for programs that use the decoder on its own: an RTU frame with
     function code 6 does not say how long it is. Clients, sessions, slaves and `TcpServer` do this themselves.
   - `core::FloatToBits()` and `core::BitsToFloat()`, and `examples/blocking/example_enron.cpp`.
-  - What it costs: 440 bytes of flash in the Cortex-M example, which does not use it (6760 before, 7200 now), so
-    its budget is 7424 bytes instead of 7168. No measurable change in latency.
+  - What it costs: 440 bytes of flash and 8 of RAM in the Cortex-M example, which does not use it (7200 and 752 bytes
+    now), so its flash budget is 7424 bytes instead of 7168. No measurable change in latency.
 - `kMaxTcpServerFrame` (`super_modbus/transports/tcp_server.hpp`): the largest frame a `TcpServer` reads or
   writes in any framing.
 
@@ -34,6 +34,9 @@ change the API; the "Changed" and "Removed" sections say how.
 - **The frame a `TcpServer` send function is shown (`SetOnSend()`) has room for `kMaxTcpServerFrame` bytes,
   513**, where it had room for `core::MbapFraming::kMaxAduSize`, 260. A function that relied on 260 goes on
   working; one that fills the room it is given writes more.
+- **Breaking**, only for a framing class of your own, given to `core::Client` or `core::ServerSession` in place of
+  `RtuFraming`, `AsciiFraming` or `MbapFraming`: its `Decoder` needs `SetWideWrites(function, context)`. It may do
+  nothing if the frames say how long they are.
 
 ### Fixed
 
@@ -353,5 +356,6 @@ Never tagged.
 
 The first version. Never tagged.
 
+[0.5.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.5.0
 [0.4.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.4.0
 [0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

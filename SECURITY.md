@@ -11,7 +11,7 @@ advisory name whoever reported it, unless they would rather not be named.
 
 ## Supported versions
 
-Fixes go into the latest release. Before 1.0 that is the latest minor version (now 0.4.x); older ones are not
+Fixes go into the latest release. Before 1.0 that is the latest minor version (now 0.5.x); older ones are not
 maintained.
 
 ## What counts

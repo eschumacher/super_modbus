@@ -4,7 +4,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0 a new minor version may
 change the API; the "Changed" and "Removed" sections say how.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-27
 
 ### Added
 
@@ -316,5 +316,5 @@ Never tagged.
 
 The first version. Never tagged.
 
-[Unreleased]: https://github.com/eschumacher/super_modbus/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.4.0
 [0.3.0]: https://github.com/eschumacher/super_modbus/releases/tag/v0.3.0

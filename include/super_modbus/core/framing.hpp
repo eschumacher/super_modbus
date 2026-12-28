@@ -281,7 +281,7 @@ struct AsciiFraming {
     }
 
     /** @brief Does nothing: these frames say how long they are. */
-    void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
+    static void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
 
     /** @brief Consume bytes from `in` until a frame is complete (true) or `in` is empty (false). */
     bool Next(ByteView &in) {
@@ -404,7 +404,7 @@ struct MbapFraming {
     }
 
     /** @brief Does nothing: these frames say how long they are. */
-    void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
+    static void SetWideWrites(WideWriteFunction /*function*/, void * /*context*/ = nullptr) {}
 
     /** @brief Consume bytes from `in` until a frame is complete (true) or `in` is empty (false). */
     bool Next(ByteView &in) {

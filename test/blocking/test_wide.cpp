@@ -29,7 +29,6 @@ class DirectTransport final : public PollingTransport {
     }
     return static_cast<int>(data.size());
   }
-  bool Flush() override { return true; }
 
  private:
   SlaveT &slave_;

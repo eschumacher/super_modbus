@@ -33,7 +33,6 @@ class Loopback final : public supermb::PollingTransport {
     reply_.assign(reply.begin(), reply.end());
     return static_cast<int>(request.size());
   }
-  bool Flush() override { return true; }
   int ReadAvailable(supermb::core::ByteSpan buffer) override {
     const size_t count = std::min(buffer.size(), reply_.size());
     std::copy_n(reply_.begin(), count, buffer.begin());

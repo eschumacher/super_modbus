@@ -1020,14 +1020,17 @@ class ServerSession {
 
   static bool IsWideWrite(void *session, uint8_t unit_id, uint16_t address) {
     ServerSession &self = *static_cast<ServerSession *>(session);
-    UnitMap &units = self.units_ != nullptr ? *self.units_ : self.own_;
+    UnitMap *units = self.units_;
+    if (units == nullptr) {
+      units = &self.own_;
+    }
     // Unit 0 stands for all of them
-    Unit *unit = unit_id != 0 ? units.Find(unit_id) : units.At(0);
+    const Unit *unit = unit_id != 0 ? units->Find(unit_id) : units->At(0);
     for (size_t next = 1; unit != nullptr; ++next) {
       if (unit->Model().IsWideHoldingRegister(address)) {
         return true;
       }
-      unit = unit_id != 0 ? nullptr : units.At(next);
+      unit = unit_id != 0 ? nullptr : units->At(next);
     }
     return false;
   }

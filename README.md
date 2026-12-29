@@ -619,13 +619,13 @@ c++ -std=c++17 app.cpp $(pkg-config --cflags --libs super-modbus-transports)   #
 With a package manager (both give the same three targets; [`packaging/README.md`](packaging/README.md) has the details):
 
 ```bash
-conan create .                                                         # in a checkout; then require super-modbus/0.4.0
+conan create .                                                         # in a checkout; then require super-modbus/0.5.0
 vcpkg install super-modbus --overlay-ports=<checkout>/packaging/vcpkg
 ```
 
 The core needs nothing but `include/` on the include path, or a copy of `include/super_modbus/core/`.
 
-Static libraries are built unless you ask for shared ones (`-DBUILD_SHARED_LIBS=ON`), which carry the version: `libsuper-modbus.so.0.4` until 1.0, since a new minor version may change the ABI until then.
+Static libraries are built unless you ask for shared ones (`-DBUILD_SHARED_LIBS=ON`), which carry the version: `libsuper-modbus.so.0.5` until 1.0, since a new minor version may change the ABI until then.
 
 ### Running Tests
 
@@ -956,9 +956,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and 
 
 **Before 1.0** (now):
 
-- A new minor version (0.4 to 0.5) may change or remove parts of the API. Each such change is marked **Breaking** in the changelog, with what to use instead, and the larger ones have a table in this file.
-- A new patch version (0.4.0 to 0.4.1) only fixes: a program that compiles against 0.4.0 compiles against 0.4.1 and behaves the same, apart from the faults fixed.
-- Shared libraries of the same minor version can replace each other (`libsuper-modbus.so.0.4`); those of different minor versions cannot.
+- A new minor version (0.5 to 0.6) may change or remove parts of the API. Each such change is marked **Breaking** in the changelog, with what to use instead, and the larger ones have a table in this file.
+- A new patch version (0.5.0 to 0.5.1) only fixes: a program that compiles against 0.5.0 compiles against 0.5.1 and behaves the same, apart from the faults fixed.
+- Shared libraries of the same minor version can replace each other (`libsuper-modbus.so.0.5`); those of different minor versions cannot.
 
 **From 1.0 on:** the API changes incompatibly only with a new major version, and what is to be removed is marked deprecated for at least one minor version first. Shared libraries of the same major version can replace each other.
 
